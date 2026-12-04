@@ -162,8 +162,7 @@ fn timezone_name() -> String {
 
 /// OS local application data root for `ms-teams-linux` (legacy product directory name).
 pub fn local_data_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", store::DATA_DIR_NAME)
-        .map(|directories| directories.data_local_dir().to_path_buf())
+    store::profile_dirs().map(|directories| directories.data_local_dir().to_path_buf())
 }
 
 pub fn diagnostics_log_path() -> Option<PathBuf> {

@@ -13,7 +13,7 @@ pub struct StartupSettings {
 impl StartupSettings {
     pub fn load(store: &store::Store, read_system: bool) -> StartupSettings {
         StartupSettings {
-            auto_start: read_system && is_enabled(crate::APP_NAME),
+            auto_start: read_system && is_enabled(&store::profile_suffixed(crate::APP_NAME)),
             open_in_background: store.meta(BACKGROUND_META_KEY).ok().flatten().as_deref()
                 == Some("1"),
         }
@@ -32,7 +32,15 @@ impl StartupSettings {
 }
 
 pub fn launch_command(executable: &Path) -> String {
-    format!("\"{}\" {AUTOSTART_FLAG}", executable.display())
+    command_for(executable, store::profile())
+}
+
+/// The profile goes into the command, else a login start opens the default account.
+fn command_for(executable: &Path, profile: Option<&str>) -> String {
+    let profile = profile
+        .map(|name| format!(" {} {name}", store::PROFILE_FLAG))
+        .unwrap_or_default();
+    format!("\"{}\" {AUTOSTART_FLAG}{profile}", executable.display())
 }
 
 pub fn desktop_entry(name: &str, executable: &Path) -> String {
@@ -143,8 +151,22 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        AUTOSTART_FLAG, StartupSettings, desktop_entry, launch_command, launched_by_autostart,
+        AUTOSTART_FLAG, StartupSettings, command_for, desktop_entry, launch_command,
+        launched_by_autostart,
     };
+
+    #[test]
+    fn a_profile_start_keeps_its_profile() {
+        let exe = Path::new("/opt/rt");
+        assert_eq!(
+            command_for(exe, None),
+            format!("\"/opt/rt\" {AUTOSTART_FLAG}")
+        );
+        assert_eq!(
+            command_for(exe, Some("work")),
+            format!("\"/opt/rt\" {AUTOSTART_FLAG} --profile work")
+        );
+    }
 
     #[test]
     fn background_choice_survives_a_restart_and_only_applies_to_autostart() {

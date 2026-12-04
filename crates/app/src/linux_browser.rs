@@ -395,8 +395,28 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
     }
 }
 
+/// Gives a named profile its own browser profile folder and CDP port. The default profile keeps
+/// the old folder, so nobody has to sign in again after an update.
+fn profile_config(config: browser::Config) -> browser::Browser {
+    let port = store::profile_port(config.port);
+    let config = match store::profile() {
+        Some(_) => {
+            // Keep the engine's own folder name (chrome or firefox), only add the profile
+            let base = config
+                .profile
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(browser::PROFILE_NAME)
+                .to_owned();
+            config.with_profile_name(&store::profile_suffixed(&base))
+        }
+        None => config,
+    };
+    browser::Browser::new(config.with_port(port))
+}
+
 pub fn start(endpoint: &str) -> Arc<dyn session::Transport> {
-    let browser = match browser::Browser::detect() {
+    let browser = match browser::Config::detect().map(profile_config) {
         Ok(browser) => browser,
         Err(error) => {
             log::warn!("Could not detect Chrome/Chromium on system: {error}");

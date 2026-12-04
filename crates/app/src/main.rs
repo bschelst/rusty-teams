@@ -36,7 +36,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use directories::ProjectDirs;
 use gpui_kit::*;
 use store::Store;
 
@@ -133,7 +132,7 @@ fn parse_arguments() -> Arguments {
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 fn data_path(name: &str) -> PathBuf {
-    ProjectDirs::from("", "", store::DATA_DIR_NAME)
+    store::profile_dirs()
         .map(|directories| directories.data_local_dir().join(name))
         .unwrap_or_else(|| PathBuf::from(name))
 }
@@ -162,7 +161,7 @@ fn transport(
     let _ = database;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if endpoint.is_none() {
-        return linux_browser::start(session::DEFAULT_ENDPOINT);
+        return linux_browser::start(&profile_endpoint());
     }
     Arc::new(session::CdpTransport::new(
         endpoint.unwrap_or(session::DEFAULT_ENDPOINT),
@@ -182,9 +181,26 @@ fn main_window_options(store: &Store, cx: &App) -> WindowOptions {
     options.window_min_size = Some(min_size);
     options.app_id = Some(LINUX_APP_ID.to_owned());
     if let Some(titlebar) = options.titlebar.as_mut() {
-        titlebar.title = Some(APP_NAME.into());
+        titlebar.title = Some(window_title().into());
     }
     options
+}
+
+/// App name, with the profile behind it so two windows can be told apart.
+fn window_title() -> String {
+    match store::profile() {
+        Some(name) => format!("{APP_NAME} ({name})"),
+        None => APP_NAME.to_owned(),
+    }
+}
+
+/// CDP endpoint of the managed browser for the active profile.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn profile_endpoint() -> String {
+    format!(
+        "http://127.0.0.1:{}",
+        store::profile_port(browser::DEFAULT_PORT)
+    )
 }
 
 const STORE_OPEN_ATTEMPTS: u32 = 20;
@@ -200,7 +216,29 @@ fn open_store(path: &std::path::Path) -> Store {
     Store::open(path).expect("cache database")
 }
 
+/// Picks the profile from `--profile` or the environment and exports it, so a relaunch keeps it.
+fn set_up_profile() {
+    let from_args = store::profile_from_args(std::env::args().skip(1));
+    let wanted = from_args.or_else(|| std::env::var(store::PROFILE_ENV).ok());
+    match store::init_profile(wanted) {
+        Ok(Some(name)) => {
+            // SAFETY: runs as first thing in main, before any other thread exists, so nobody
+            // reads the environment at teh same moment.
+            unsafe { std::env::set_var(store::PROFILE_ENV, name) };
+        }
+        Ok(None) => {
+            // SAFETY: same as above, still single threaded here.
+            unsafe { std::env::remove_var(store::PROFILE_ENV) };
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn main() {
+    set_up_profile();
     session::ensure_crypto_provider();
     app_base::version::set_build_version(VERSION_MARKER.trim_start_matches("teams-build:"));
     if let Some(key) = option_env!("TEAMS_RELEASE_PUBLIC_KEY").filter(|key| !key.is_empty())
@@ -238,7 +276,8 @@ fn main() {
             .as_ref()
             .map(RemoteCommand::encode)
             .unwrap_or_default();
-        if single_instance::claim(SINGLE_INSTANCE_NAME, relaunched, &command)
+        let instance_name = store::profile_suffixed(SINGLE_INSTANCE_NAME);
+        if single_instance::claim(&instance_name, relaunched, &command)
             == single_instance::Claim::Forwarded
         {
             return;

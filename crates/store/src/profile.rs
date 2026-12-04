@@ -1,0 +1,179 @@
+//! Named profiles, so two accounts can run side by side.
+//!
+//! Without a profile everything stays where it always was. With `--profile work` the app gets its
+//! own data folder, browser profile, CDP port and single-instance name. The name travels in
+//! [`PROFILE_ENV`], so a relaunch (update, restart, install) keeps the same profile without
+//! passing arguments around.
+
+use std::sync::OnceLock;
+
+use directories::ProjectDirs;
+
+use crate::DATA_DIR_NAME;
+
+/// Environment variable holding the profile name; children inherit it.
+pub const PROFILE_ENV: &str = "RUSTY_TEAMS_PROFILE";
+/// Command line flag that picks a profile.
+pub const PROFILE_FLAG: &str = "--profile";
+const MAX_NAME_LEN: usize = 32;
+/// Profile ports sit above the default 9222, in a window that holds no other well known service.
+const PORT_BASE: u16 = 9300;
+const PORT_SPAN: u32 = 600;
+
+static PROFILE: OnceLock<Option<String>> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidProfileName(pub String);
+
+impl std::fmt::Display for InvalidProfileName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "invalid profile name {:?}: use 1 to {MAX_NAME_LEN} lowercase letters, digits or '-'",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for InvalidProfileName {}
+
+/// Checks a name. It ends up in folder names and a lock name, so only a safe set is allowed.
+pub fn validate_profile_name(name: &str) -> Result<(), InvalidProfileName> {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    let ok = !name.is_empty()
+        && name.len() <= MAX_NAME_LEN
+        && !name.starts_with('-')
+        && name.chars().all(allowed);
+    if ok {
+        Ok(())
+    } else {
+        Err(InvalidProfileName(name.to_owned()))
+    }
+}
+
+/// Finds `--profile <name>` or `--profile=<name>` in the arguments (program name excluded).
+pub fn profile_from_args<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let arg = arg.as_ref();
+        if arg == PROFILE_FLAG {
+            return args.next().map(|value| value.as_ref().to_owned());
+        }
+        if let Some(value) = arg.strip_prefix("--profile=") {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
+/// Fixes the profile for this process. An empty name means the default profile.
+/// The first call wins, later calls return what is already set.
+pub fn init_profile(name: Option<String>) -> Result<Option<&'static str>, InvalidProfileName> {
+    let name = name.filter(|name| !name.is_empty());
+    if let Some(name) = &name {
+        validate_profile_name(name)?;
+    }
+    Ok(PROFILE.get_or_init(|| name).as_deref())
+}
+
+/// The active profile, `None` for the default one. Falls back to [`PROFILE_ENV`] when
+/// [`init_profile`] never ran, and ignores an invalid value there.
+pub fn profile() -> Option<&'static str> {
+    PROFILE
+        .get_or_init(|| {
+            std::env::var(PROFILE_ENV)
+                .ok()
+                .filter(|name| validate_profile_name(name).is_ok())
+        })
+        .as_deref()
+}
+
+/// `base` for the default profile, `base-<profile>` for a named one.
+pub fn profile_suffixed(base: &str) -> String {
+    suffixed(base, profile())
+}
+
+fn suffixed(base: &str, profile: Option<&str>) -> String {
+    match profile {
+        Some(name) => format!("{base}-{name}"),
+        None => base.to_owned(),
+    }
+}
+
+/// Project folders of the active profile.
+pub fn profile_dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("", "", &profile_suffixed(DATA_DIR_NAME))
+}
+
+/// The CDP port of the active profile: `default` for the default profile, else a fixed port
+/// derived from the name, so a restart finds its own browser again.
+pub fn profile_port(default: u16) -> u16 {
+    port_for(profile(), default)
+}
+
+fn port_for(profile: Option<&str>, default: u16) -> u16 {
+    let Some(name) = profile else {
+        return default;
+    };
+    // FNV-1a: stable across builds and platforms, unlike the std hasher.
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    // The span is below u16::MAX, so the cast cannot truncate.
+    PORT_BASE + (hash % PORT_SPAN) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_limited_to_a_safe_set() {
+        for good in ["work", "a", "client-2", &"x".repeat(MAX_NAME_LEN)] {
+            assert!(validate_profile_name(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "-x",
+            "Work",
+            "a b",
+            "../x",
+            "a/b",
+            "a\\b",
+            "é",
+            &"x".repeat(MAX_NAME_LEN + 1),
+        ] {
+            assert!(validate_profile_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_flag_is_found_in_both_spellings() {
+        assert_eq!(
+            profile_from_args(["--demo", "--profile", "work"]),
+            Some("work".into())
+        );
+        assert_eq!(profile_from_args(["--profile=b"]), Some("b".into()));
+        assert_eq!(profile_from_args(["--profile"]), None);
+        assert_eq!(profile_from_args(["--open", "3"]), None);
+    }
+
+    #[test]
+    fn the_default_profile_keeps_the_old_names_and_port() {
+        assert_eq!(suffixed("rusty-teams", None), "rusty-teams");
+        assert_eq!(suffixed("rusty-teams", Some("work")), "rusty-teams-work");
+        assert_eq!(port_for(None, 9222), 9222);
+    }
+
+    #[test]
+    fn a_profile_port_is_stable_and_away_from_the_default() {
+        let port = port_for(Some("work"), 9222);
+        assert_eq!(port, port_for(Some("work"), 9222));
+        assert!((PORT_BASE..PORT_BASE + PORT_SPAN as u16).contains(&port));
+        assert_ne!(port_for(Some("work"), 9222), port_for(Some("home"), 9222));
+    }
+}
