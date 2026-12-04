@@ -90,10 +90,10 @@ pub fn init_profile(name: Option<String>) -> Result<Option<&'static str>, Invali
     Ok(PROFILE.get_or_init(|| name).as_deref())
 }
 
-/// The active profile, `None` for the default one. Falls back to [`PROFILE_ENV`] when
-/// [`init_profile`] never ran, and ignores an invalid value there.
+/// The active profile, `None` for the default one and when [`init_profile`] never ran.
+/// The env var is not read here, so tests dont depend on the shell of the developer.
 pub fn profile() -> Option<&'static str> {
-    PROFILE.get_or_init(profile_from_env).as_deref()
+    PROFILE.get().and_then(Option::as_deref)
 }
 
 /// The profile from [`PROFILE_ENV`]. A bad value there is ignored, only the flag is strict,

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use percent_encoding::percent_decode_str;
 use serde_json::Value;
 
+use super::entry::server_name;
 use super::*;
 
 fn fixture(name: &str) -> String {
@@ -109,9 +110,9 @@ fn install_json_keeps_unrelated_keys_and_order() {
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["numStartups"], 12);
     assert_eq!(value["mcpServers"]["other"]["command"], "npx");
-    assert_eq!(value["mcpServers"]["teams"]["type"], "http");
+    assert_eq!(value["mcpServers"][server_name().as_str()]["type"], "http");
     assert_eq!(
-        value["mcpServers"]["teams"]["headers"]["Authorization"],
+        value["mcpServers"][server_name().as_str()]["headers"]["Authorization"],
         "Bearer one"
     );
     let num_startups = text.find("numStartups").unwrap();
@@ -197,7 +198,7 @@ fn uninstall_removes_only_teams() {
     }
     let value: Value = serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
     assert_eq!(value["mcpServers"]["other"]["command"], "npx");
-    assert!(value["mcpServers"].get("teams").is_none());
+    assert!(value["mcpServers"].get(server_name().as_str()).is_none());
     let toml_text = fs::read_to_string(&toml_path).unwrap();
     assert!(toml_text.contains("[mcp_servers.other]"));
     assert!(toml_text.contains("# my codex settings"));
@@ -252,7 +253,7 @@ fn vscode_install_returns_deeplink_that_round_trips() {
     assert!(!encoded.contains(['{', '"', ' ', '&']));
     let decoded = percent_decode_str(encoded).decode_utf8().unwrap();
     let value: Value = serde_json::from_str(&decoded).unwrap();
-    assert_eq!(value["name"], "teams");
+    assert_eq!(value["name"], server_name().as_str());
     assert_eq!(value["type"], "http");
     assert_eq!(value["url"], "http://127.0.0.1:8765/mcp");
     assert_eq!(value["headers"]["Authorization"], "Bearer tok en&1");
@@ -264,7 +265,10 @@ fn vscode_status_reads_servers_key() {
     seed(
         Target::VsCode,
         directory.path(),
-        r#"{"servers":{"teams":{"type":"http","url":"http://127.0.0.1:8765/mcp","headers":{"Authorization":"Bearer one"}}}}"#,
+        &format!(
+            r#"{{"servers":{{"{}":{{"type":"http","url":"http://127.0.0.1:8765/mcp","headers":{{"Authorization":"Bearer one"}}}}}}}}"#,
+            server_name()
+        ),
     );
     let state = status(
         Target::VsCode,
