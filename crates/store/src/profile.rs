@@ -52,7 +52,8 @@ pub fn validate_profile_name(name: &str) -> Result<(), InvalidProfileName> {
 }
 
 /// Finds `--profile <name>` or `--profile=<name>` in the arguments (program name excluded).
-pub fn profile_from_args<I, S>(args: I) -> Option<String>
+/// A flag without a usable name is an error, so a typo never opens the default account.
+pub fn profile_from_args<I, S>(args: I) -> Result<Option<String>, InvalidProfileName>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -60,14 +61,18 @@ where
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let arg = arg.as_ref();
-        if arg == PROFILE_FLAG {
-            return args.next().map(|value| value.as_ref().to_owned());
-        }
-        if let Some(value) = arg.strip_prefix("--profile=") {
-            return Some(value.to_owned());
-        }
+        let value = if arg == PROFILE_FLAG {
+            args.next().map(|value| value.as_ref().to_owned())
+        } else if let Some(value) = arg.strip_prefix("--profile=") {
+            Some(value.to_owned())
+        } else {
+            continue;
+        };
+        let value = value.unwrap_or_default();
+        validate_profile_name(&value)?;
+        return Ok(Some(value));
     }
-    None
+    Ok(None)
 }
 
 /// Fixes the profile for this process. An empty name means the default profile.
@@ -155,11 +160,21 @@ mod tests {
     fn the_flag_is_found_in_both_spellings() {
         assert_eq!(
             profile_from_args(["--demo", "--profile", "work"]),
-            Some("work".into())
+            Ok(Some("work".into()))
         );
-        assert_eq!(profile_from_args(["--profile=b"]), Some("b".into()));
-        assert_eq!(profile_from_args(["--profile"]), None);
-        assert_eq!(profile_from_args(["--open", "3"]), None);
+        assert_eq!(profile_from_args(["--profile=b"]), Ok(Some("b".into())));
+        assert_eq!(profile_from_args(["--open", "3"]), Ok(None));
+    }
+
+    #[test]
+    fn a_flag_without_a_good_name_is_refused() {
+        for args in [
+            &["--profile"][..],
+            &["--profile="],
+            &["--profile", "--demo"],
+        ] {
+            assert!(profile_from_args(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]
