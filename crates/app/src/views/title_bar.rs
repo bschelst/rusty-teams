@@ -244,7 +244,7 @@ impl RenderOnce for TitleBarRow {
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
-                    .child(app_base::APP_NAME),
+                    .child(crate::window_title()),
             )
             .children(self.mode_label.map(mode_pill));
         let trailing = h_flex()

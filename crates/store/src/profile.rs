@@ -78,7 +78,10 @@ where
 /// Fixes the profile for this process. An empty name means the default profile.
 /// The first call wins, later calls return what is already set.
 pub fn init_profile(name: Option<String>) -> Result<Option<&'static str>, InvalidProfileName> {
-    let name = name.filter(|name| !name.is_empty());
+    // BT and bt are the same profile, Windows paths dont care about case anyway
+    let name = name
+        .map(|name| name.to_ascii_lowercase())
+        .filter(|name| !name.is_empty());
     if let Some(name) = &name {
         validate_profile_name(name)?;
     }
@@ -92,6 +95,7 @@ pub fn profile() -> Option<&'static str> {
         .get_or_init(|| {
             std::env::var(PROFILE_ENV)
                 .ok()
+                .map(|name| name.to_ascii_lowercase())
                 .filter(|name| validate_profile_name(name).is_ok())
         })
         .as_deref()
@@ -164,6 +168,11 @@ mod tests {
         );
         assert_eq!(profile_from_args(["--profile=b"]), Ok(Some("b".into())));
         assert_eq!(profile_from_args(["--open", "3"]), Ok(None));
+    }
+
+    #[test]
+    fn a_name_in_capitals_is_the_same_profile() {
+        assert_eq!(init_profile(Some("BT".into())), Ok(Some("bt")));
     }
 
     #[test]

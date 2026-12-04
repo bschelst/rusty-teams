@@ -187,7 +187,7 @@ fn main_window_options(store: &Store, cx: &App) -> WindowOptions {
 }
 
 /// App name, with the profile behind it so two windows can be told apart.
-fn window_title() -> String {
+pub(crate) fn window_title() -> String {
     match store::profile() {
         Some(name) => format!("{APP_NAME} ({name})"),
         None => APP_NAME.to_owned(),
