@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use rand::RngCore;
 use store::Store;
 
-use crate::policy::{Access, AgentPolicy, DEFAULT_PORT};
+use crate::policy::{Access, AgentPolicy, default_port};
 
 const SETTINGS_KEY: &str = "mcp.settings";
 /// Before 0.6.2 the policy shared this key with the agent settings, so each save erased the other.
@@ -102,7 +102,7 @@ fn parse(text: &str) -> AgentPolicy {
         let flag = value == "true";
         match key {
             "enabled" => policy.enabled = flag,
-            "port" => policy.port = value.parse().unwrap_or(DEFAULT_PORT),
+            "port" => policy.port = value.parse().unwrap_or_else(|_| default_port()),
             "chats" => policy.chats = parse_access(value),
             "channels" => policy.channels = parse_access(value),
             "write" | "propose" => policy.write = flag,

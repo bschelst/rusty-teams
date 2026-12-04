@@ -19,6 +19,8 @@ const MAX_NAME_LEN: usize = 32;
 /// Profile ports sit above the default 9222, in a window that holds no other well known service.
 const PORT_BASE: u16 = 9300;
 const PORT_SPAN: u32 = 600;
+/// Agent server ports of named profiles, right above its default 40615 and far from the CDP range.
+const AGENT_PORT_BASE: u16 = 40616;
 
 static PROFILE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -68,7 +70,7 @@ where
         } else {
             continue;
         };
-        let value = value.unwrap_or_default();
+        let value = value.unwrap_or_default().to_ascii_lowercase();
         validate_profile_name(&value)?;
         return Ok(Some(value));
     }
@@ -91,14 +93,19 @@ pub fn init_profile(name: Option<String>) -> Result<Option<&'static str>, Invali
 /// The active profile, `None` for the default one. Falls back to [`PROFILE_ENV`] when
 /// [`init_profile`] never ran, and ignores an invalid value there.
 pub fn profile() -> Option<&'static str> {
-    PROFILE
-        .get_or_init(|| {
-            std::env::var(PROFILE_ENV)
-                .ok()
-                .map(|name| name.to_ascii_lowercase())
-                .filter(|name| validate_profile_name(name).is_ok())
-        })
-        .as_deref()
+    PROFILE.get_or_init(profile_from_env).as_deref()
+}
+
+/// The profile from [`PROFILE_ENV`]. A bad value there is ignored, only the flag is strict,
+/// because the env var is mostly something we did set ourself for a relaunch.
+pub fn profile_from_env() -> Option<String> {
+    env_name(std::env::var(PROFILE_ENV).ok())
+}
+
+fn env_name(value: Option<String>) -> Option<String> {
+    value
+        .map(|name| name.to_ascii_lowercase())
+        .filter(|name| validate_profile_name(name).is_ok())
 }
 
 /// `base` for the default profile, `base-<profile>` for a named one.
@@ -124,7 +131,17 @@ pub fn profile_port(default: u16) -> u16 {
     port_for(profile(), default)
 }
 
+/// The agent server port of the active profile: `default` for the default profile, else a
+/// fixed port from the name, so two profiles with agents on dont fight over one port.
+pub fn profile_agent_port(default: u16) -> u16 {
+    port_in(profile(), default, AGENT_PORT_BASE)
+}
+
 fn port_for(profile: Option<&str>, default: u16) -> u16 {
+    port_in(profile, default, PORT_BASE)
+}
+
+fn port_in(profile: Option<&str>, default: u16, base: u16) -> u16 {
     let Some(name) = profile else {
         return default;
     };
@@ -133,7 +150,7 @@ fn port_for(profile: Option<&str>, default: u16) -> u16 {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     });
     // The span is below u16::MAX, so the cast cannot truncate.
-    PORT_BASE + (hash % PORT_SPAN) as u16
+    base + (hash % PORT_SPAN) as u16
 }
 
 #[cfg(test)]
@@ -171,8 +188,23 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_env_value_is_ignored() {
+        assert_eq!(env_name(Some("BT".into())), Some("bt".into()));
+        assert_eq!(env_name(Some("b t".into())), None);
+        assert_eq!(env_name(Some(String::new())), None);
+        assert_eq!(env_name(None), None);
+    }
+
+    #[test]
     fn a_name_in_capitals_is_the_same_profile() {
-        assert_eq!(init_profile(Some("BT".into())), Ok(Some("bt")));
+        assert_eq!(
+            profile_from_args(["--profile", "BT"]),
+            Ok(Some("bt".into()))
+        );
+        assert_eq!(
+            profile_from_args(["--profile=Work"]),
+            Ok(Some("work".into()))
+        );
     }
 
     #[test]
@@ -199,5 +231,18 @@ mod tests {
         assert_eq!(port, port_for(Some("work"), 9222));
         assert!((PORT_BASE..PORT_BASE + PORT_SPAN as u16).contains(&port));
         assert_ne!(port_for(Some("work"), 9222), port_for(Some("home"), 9222));
+    }
+
+    #[test]
+    fn an_agent_port_has_its_own_range() {
+        assert_eq!(port_in(None, 40615, AGENT_PORT_BASE), 40615);
+        let agent_range = AGENT_PORT_BASE..AGENT_PORT_BASE + PORT_SPAN as u16;
+        let cdp_range = PORT_BASE..PORT_BASE + PORT_SPAN as u16;
+        for name in ["work", "home", "bt", "client-2"] {
+            let port = port_in(Some(name), 40615, AGENT_PORT_BASE);
+            assert!(agent_range.contains(&port));
+            assert!(!cdp_range.contains(&port));
+            assert_ne!(port, 40615);
+        }
     }
 }

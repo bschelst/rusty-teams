@@ -765,9 +765,7 @@ pub async fn download_demo_emoticon(url: String) -> Option<std::path::PathBuf> {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     });
     // The user's own cache folder, not the shared temp folder another user could plant files in.
-    let folder = directories::ProjectDirs::from("", "", store::DATA_DIR_NAME)?
-        .cache_dir()
-        .join("demo-emoticons");
+    let folder = store::profile_dirs()?.cache_dir().join("demo-emoticons");
     std::fs::create_dir_all(&folder).ok()?;
     let path = folder.join(format!("{stem:016x}.png"));
     // Written aside and renamed, so a second demo never reads a half-written file.

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
 
-use super::entry::{SERVER_NAME, ServerEntry};
+use super::entry::{ServerEntry, server_name};
 use super::error::InstallError;
 use super::file;
 
@@ -20,7 +20,7 @@ fn load(path: &Path) -> Result<Option<DocumentMut>, InstallError> {
 }
 
 fn entry_of(document: &DocumentMut) -> Option<ServerEntry> {
-    let server = document.get(SERVERS_KEY)?.get(SERVER_NAME)?;
+    let server = document.get(SERVERS_KEY)?.get(server_name().as_str())?;
     Some(ServerEntry {
         url: server.get("url")?.as_str()?.to_string(),
         authorization: server
@@ -65,10 +65,10 @@ fn server_table<'document>(
         .as_table_mut()
         .ok_or_else(|| InstallError::malformed(path, format!("`{SERVERS_KEY}` is not a table")))?;
     servers
-        .entry(SERVER_NAME)
+        .entry(server_name().as_str())
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_mut()
-        .ok_or_else(|| InstallError::malformed(path, format!("`{SERVER_NAME}` is not a table")))
+        .ok_or_else(|| InstallError::malformed(path, format!("`{}` is not a table", server_name())))
 }
 
 pub(super) fn remove(path: &Path) -> Result<(), InstallError> {
@@ -78,7 +78,7 @@ pub(super) fn remove(path: &Path) -> Result<(), InstallError> {
     let removed = document
         .get_mut(SERVERS_KEY)
         .and_then(Item::as_table_like_mut)
-        .and_then(|servers| servers.remove(SERVER_NAME))
+        .and_then(|servers| servers.remove(server_name().as_str()))
         .is_some();
     if removed {
         file::write_atomic(path, &document.to_string())?;

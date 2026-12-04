@@ -14,7 +14,7 @@ pub use hub::{
     MeetingProposal, NewProposal, NewReactionProposal, Outcome, Proposal, ProposalImage,
     ProposalMention, ReactionOutcome, ReactionProposal, UiEvent, Wakeup,
 };
-pub use policy::{Access, AgentPolicy, ConversationKind, DEFAULT_PORT};
+pub use policy::{Access, AgentPolicy, ConversationKind, DEFAULT_PORT, default_port};
 pub use remote::{ListedTool, ToolSession};
 pub use server::{ServerError, ServerHandle, start};
 pub use settings::{

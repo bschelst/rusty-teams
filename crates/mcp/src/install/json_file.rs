@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use super::entry::{SERVER_NAME, ServerEntry};
+use super::entry::{ServerEntry, server_name};
 use super::error::InstallError;
 use super::file;
 
@@ -124,7 +124,7 @@ pub(super) fn read_entry(
     };
     let servers = container_of(&root, container, path)?;
     Ok(servers
-        .get(SERVER_NAME)
+        .get(server_name().as_str())
         .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
         .and_then(|value| ServerEntry::from_json(&value)))
 }
@@ -132,7 +132,7 @@ pub(super) fn read_entry(
 pub(super) fn upsert(path: &Path, container: &str, entry: &Value) -> Result<(), InstallError> {
     let mut root = load(path)?.unwrap_or(OrderedObject(Vec::new()));
     let mut servers = container_of(&root, container, path)?;
-    servers.set(SERVER_NAME, raw_at_depth(entry, 2));
+    servers.set(server_name().as_str(), raw_at_depth(entry, 2));
     let rendered = servers.render(1);
     root.set(
         container,
@@ -146,7 +146,7 @@ pub(super) fn remove(path: &Path, container: &str) -> Result<(), InstallError> {
         return Ok(());
     };
     let mut servers = container_of(&root, container, path)?;
-    if !servers.remove(SERVER_NAME) {
+    if !servers.remove(server_name().as_str()) {
         return Ok(());
     }
     let rendered = servers.render(1);

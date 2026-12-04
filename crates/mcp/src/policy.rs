@@ -2,6 +2,12 @@ use std::collections::BTreeSet;
 
 pub const DEFAULT_PORT: u16 = 40615;
 
+/// The port a profile starts with when it has none saved. The default profile keeps
+/// [`DEFAULT_PORT`], a named one gets its own so both can run next to each other.
+pub fn default_port() -> u16 {
+    store::profile_agent_port(DEFAULT_PORT)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Access {
     #[default]
@@ -44,7 +50,7 @@ impl Default for AgentPolicy {
     fn default() -> Self {
         AgentPolicy {
             enabled: false,
-            port: DEFAULT_PORT,
+            port: default_port(),
             chats: Access::None,
             channels: Access::None,
             write: false,

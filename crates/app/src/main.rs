@@ -219,7 +219,7 @@ fn open_store(path: &std::path::Path) -> Store {
 /// Picks the profile from `--profile` or the environment and exports it, so a relaunch keeps it.
 fn set_up_profile() {
     let wanted = store::profile_from_args(std::env::args().skip(1))
-        .map(|from_args| from_args.or_else(|| std::env::var(store::PROFILE_ENV).ok()));
+        .map(|from_args| from_args.or_else(store::profile_from_env));
     match wanted.and_then(store::init_profile) {
         Ok(Some(name)) => {
             // SAFETY: runs as first thing in main, before any other thread exists, so nobody

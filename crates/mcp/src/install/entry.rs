@@ -2,7 +2,11 @@ use serde_json::{Value, json};
 
 use crate::McpEndpoint;
 
-pub(super) const SERVER_NAME: &str = "teams";
+/// The name of our entry in an agent config: `teams`, or `teams-<profile>` for a named profile,
+/// so installing from a second profile does not overwrite the first one.
+pub(super) fn server_name() -> String {
+    store::profile_suffixed("teams")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ServerEntry {
