@@ -15,7 +15,9 @@ use crate::DATA_DIR_NAME;
 pub const PROFILE_ENV: &str = "RUSTY_TEAMS_PROFILE";
 /// Command line flag that picks a profile.
 pub const PROFILE_FLAG: &str = "--profile";
-const MAX_NAME_LEN: usize = 32;
+/// Short enough that the macOS single-instance socket (`<temp>/rusty-teams-<name>-<user>.sock`)
+/// stays under the 104 byte limit of a unix socket path, also with a long user name.
+const MAX_NAME_LEN: usize = 16;
 /// Profile ports sit above the default 9222. Elasticsearch transport can use 9300 too, a clash only
 /// matter when that runs on the same machine.
 const PORT_BASE: u16 = 9300;

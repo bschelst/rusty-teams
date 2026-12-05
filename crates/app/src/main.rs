@@ -236,7 +236,12 @@ fn set_up_profile(from_flag: Option<&str>) {
             unsafe { std::env::remove_var(store::PROFILE_ENV) };
         }
         Err(error) => {
-            eprintln!("{error}");
+            // windows has no console for us, so the error lands in the diagnostics log of the
+            // default profile too. record() prints it to stderr as well
+            if let Some(path) = app_base::support::diagnostics_log_path() {
+                app_base::diagnostics::install(path);
+            }
+            app_base::diagnostics::record(error.to_string());
             std::process::exit(2);
         }
     }
