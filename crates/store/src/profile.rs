@@ -16,7 +16,8 @@ pub const PROFILE_ENV: &str = "RUSTY_TEAMS_PROFILE";
 /// Command line flag that picks a profile.
 pub const PROFILE_FLAG: &str = "--profile";
 const MAX_NAME_LEN: usize = 32;
-/// Profile ports sit above the default 9222, in a window that holds no other well known service.
+/// Profile ports sit above the default 9222. Elasticsearch transport can use 9300 too, a clash only
+/// matter when that runs on the same machine.
 const PORT_BASE: u16 = 9300;
 const PORT_SPAN: u32 = 600;
 /// Agent server ports of named profiles, right above its default 40615 and far from the CDP range.
