@@ -140,6 +140,18 @@ Or build it yourself:
 cargo run --release -p app
 ```
 
+### Two accounts side by side
+
+Start one copy per account with its own profile:
+
+```bash
+teams --profile work
+```
+
+A profile gets its own sign-in, cache, settings, browser and tray icon. The window title, tray and notifications show its name, so you can tell the two apart. Without `--profile` you get the default profile, which keeps the data from earlier versions. A name is 1 to 16 lowercase letters, digits or `-`. Capitals are turned into lowercase, so `Work` and `work` are the same profile.
+
+Autostart and the agent server follow the profile too: each profile has its own start entry and its own agent port.
+
 ### Google Calendar (optional)
 
 1. Settings > Calendar accounts > Connect Google.
