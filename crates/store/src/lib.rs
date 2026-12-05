@@ -46,8 +46,7 @@ pub use models::{
 };
 pub use profile::{
     InvalidProfileName, PROFILE_ENV, PROFILE_FLAG, ProfileName, init_profile, profile,
-    profile_agent_port, profile_dirs, profile_from_args, profile_from_env, profile_port,
-    profile_suffixed,
+    profile_agent_port, profile_dirs, profile_from_env, profile_port, profile_suffixed,
 };
 pub use search::{HIGHLIGHT_END, HIGHLIGHT_START};
 pub use store::{DATA_DIR_NAME, Store, default_database_path, report_slow_locks_to};

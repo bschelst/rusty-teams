@@ -58,4 +58,29 @@ pub mod zoom;
 
 pub const APP_NAME: &str = "Rusty Teams";
 
+/// `label` with the active profile behind it, `Rusty Teams (work)`, so two running profiles
+/// can be told apart in the tray, title bar and startup list. The default profile has none.
+pub fn profile_label(label: &str) -> String {
+    label_for(label, store::profile())
+}
+
+fn label_for(label: &str, profile: Option<&str>) -> String {
+    match profile {
+        Some(name) => format!("{label} ({name})"),
+        None => label.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    #[test]
+    fn only_a_named_profile_gets_a_label() {
+        assert_eq!(super::label_for("Rusty Teams", None), "Rusty Teams");
+        assert_eq!(
+            super::label_for("Rusty Teams", Some("work")),
+            "Rusty Teams (work)"
+        );
+    }
+}
+
 rust_i18n::i18n!("locales", fallback = "en");

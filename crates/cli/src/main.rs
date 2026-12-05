@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use graph::Graph;
-use session::{DEFAULT_ENDPOINT, Session};
+use session::{DEFAULT_PORT, Session};
 
 type BoxedResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -16,8 +16,9 @@ type BoxedResult<T> = Result<T, Box<dyn std::error::Error>>;
     about = "Read-only end-to-end check of the Teams session, Graph and cache layers"
 )]
 struct Arguments {
-    #[arg(long, default_value = DEFAULT_ENDPOINT)]
-    endpoint: String,
+    /// CDP endpoint, default the browser of the profile in RUSTY_TEAMS_PROFILE
+    #[arg(long)]
+    endpoint: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -46,7 +47,11 @@ enum Command {
 
 async fn run(arguments: Arguments) -> BoxedResult<()> {
     let started = Instant::now();
-    let graph = Graph::new(Session::connect(&arguments.endpoint).await?);
+    // without --endpoint we talk to the browser of our own profile, not the one of the default
+    let endpoint = arguments
+        .endpoint
+        .unwrap_or_else(|| session::local_endpoint(store::profile_port(DEFAULT_PORT)));
+    let graph = Graph::new(Session::connect(&endpoint).await?);
     match arguments.command {
         Command::Me => {
             let me = graph.me().await?;

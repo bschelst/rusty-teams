@@ -337,7 +337,7 @@ impl NotificationCenter {
     pub fn set_auto_start(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if !self.demo_mode
             && let Err(error) =
-                autostart::set_enabled(&store::profile_suffixed(crate::APP_NAME), enabled)
+                autostart::set_enabled(&app_base::profile_label(crate::APP_NAME), enabled)
         {
             self.app.update(cx, |state, cx| {
                 state.raise_notice(

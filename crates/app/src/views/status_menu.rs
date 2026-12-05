@@ -108,7 +108,7 @@ fn version_tooltip() -> String {
     let build_id = crate::updater::running_version();
     format!(
         "{} {}\nBuild {build_id}",
-        app_base::APP_NAME,
+        app_base::profile_label(app_base::APP_NAME),
         crate::format::short_version(build_id, env!("CARGO_PKG_VERSION")),
     )
 }

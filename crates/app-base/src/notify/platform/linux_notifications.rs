@@ -523,6 +523,8 @@ async fn notify(
         hints.insert("image-data", value);
     }
 
+    // the profile in the app name, so a notification says which account it comes from
+    let app_name = crate::profile_label(APP_NAME);
     let reply = connection
         .call_method(
             Some(SERVICE),
@@ -530,7 +532,7 @@ async fn notify(
             Some(INTERFACE),
             "Notify",
             &(
-                APP_NAME,
+                app_name.as_str(),
                 replaces_id,
                 "",
                 note.summary.as_str(),

@@ -29,7 +29,7 @@ impl Labels {
     fn current() -> Labels {
         let tr = crate::ui_locale::tr;
         Labels {
-            open: tr("tray.open"),
+            open: crate::profile_label(&tr("tray.open")),
             notifications: tr("tray.notifications"),
             quit: tr("tray.quit"),
             duration: tray_status::duration_menu_label().to_owned(),
@@ -116,11 +116,12 @@ fn status_submenu(item: &Item) -> MenuItem<Item> {
 
 impl ksni::Tray for Item {
     fn id(&self) -> String {
-        DESKTOP_ID.to_owned()
+        // own id per profile, so the panel keeps two trays apart
+        store::profile_suffixed(DESKTOP_ID)
     }
 
     fn title(&self) -> String {
-        crate::APP_NAME.to_owned()
+        crate::profile_label(crate::APP_NAME)
     }
 
     fn category(&self) -> Category {
@@ -137,7 +138,7 @@ impl ksni::Tray for Item {
 
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
-            title: crate::APP_NAME.to_owned(),
+            title: crate::profile_label(crate::APP_NAME),
             ..Default::default()
         }
     }

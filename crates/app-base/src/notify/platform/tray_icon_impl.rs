@@ -37,7 +37,7 @@ impl Tray {
         let (plain, with_dot) = tray_icons(icon_png)?;
         let open = MenuItem::with_id(
             ID_OPEN,
-            with_profile(tray_menu_label("tray.open")),
+            crate::profile_label(&tray_menu_label("tray.open")),
             true,
             None,
         );
@@ -104,7 +104,7 @@ impl Tray {
         .ok()?;
         let icon = TrayIconBuilder::new()
             .with_icon(plain.clone())
-            .with_tooltip(with_profile(crate::APP_NAME))
+            .with_tooltip(crate::profile_label(crate::APP_NAME))
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
@@ -242,13 +242,4 @@ fn tray_icons(icon_png: &[u8]) -> Option<(Icon, Icon)> {
         Icon::from_rgba(plain, TRAY_ICON_SIZE, TRAY_ICON_SIZE).ok()?,
         Icon::from_rgba(dotted.into_raw(), TRAY_ICON_SIZE, TRAY_ICON_SIZE).ok()?,
     ))
-}
-
-/// Puts the profile name behind a label, so two trays can be told apart.
-fn with_profile(label: impl Into<String>) -> String {
-    let label = label.into();
-    match store::profile() {
-        Some(name) => format!("{label} ({name})"),
-        None => label,
-    }
 }

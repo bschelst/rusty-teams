@@ -13,7 +13,7 @@ pub struct StartupSettings {
 impl StartupSettings {
     pub fn load(store: &store::Store, read_system: bool) -> StartupSettings {
         StartupSettings {
-            auto_start: read_system && is_enabled(&store::profile_suffixed(crate::APP_NAME)),
+            auto_start: read_system && is_enabled(&crate::profile_label(crate::APP_NAME)),
             open_in_background: store.meta(BACKGROUND_META_KEY).ok().flatten().as_deref()
                 == Some("1"),
         }
@@ -43,6 +43,16 @@ fn command_for(executable: &Path, profile: Option<&str>) -> String {
     format!("\"{}\" {AUTOSTART_FLAG}{profile}", executable.display())
 }
 
+/// File name of an entry: `Rusty Teams (work)` gives `rusty-teams-work`, no brackets in a path.
+#[cfg_attr(windows, allow(dead_code))]
+fn entry_stem(name: &str) -> String {
+    name.to_lowercase()
+        .replace(' ', "-")
+        .chars()
+        .filter(|c| !matches!(c, '(' | ')'))
+        .collect()
+}
+
 pub fn desktop_entry(name: &str, executable: &Path) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName={name}\nExec={}\nX-GNOME-Autostart-enabled=true\n",
@@ -58,7 +68,7 @@ pub fn launched_by_autostart(arguments: impl IntoIterator<Item = String>) -> boo
 
 #[cfg(not(windows))]
 fn entry_path(name: &str) -> Option<std::path::PathBuf> {
-    let file_name = format!("{}.desktop", name.to_lowercase().replace(' ', "-"));
+    let file_name = format!("{}.desktop", entry_stem(name));
     directories::BaseDirs::new().map(|base| base.config_dir().join("autostart").join(file_name))
 }
 
@@ -151,9 +161,15 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        AUTOSTART_FLAG, StartupSettings, command_for, desktop_entry, launch_command,
+        AUTOSTART_FLAG, StartupSettings, command_for, desktop_entry, entry_stem, launch_command,
         launched_by_autostart,
     };
+
+    #[test]
+    fn an_entry_file_name_has_no_spaces_or_brackets() {
+        assert_eq!(entry_stem("Rusty Teams"), "rusty-teams");
+        assert_eq!(entry_stem("Rusty Teams (work)"), "rusty-teams-work");
+    }
 
     #[test]
     fn a_profile_start_keeps_its_profile() {

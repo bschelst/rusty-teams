@@ -74,11 +74,17 @@ struct Arguments {
     demo_sync: Option<Duration>,
     remote_command: Option<RemoteCommand>,
     refused_org: Option<String>,
+    /// The raw `--profile` value, empty when the flag has no value. Read in the same loop as
+    /// the other flags, so text given to `--type` or `--query` is never taken for a profile.
+    profile: Option<String>,
 }
 
 fn parse_arguments() -> Arguments {
+    parse_argument_list(std::env::args().skip(1))
+}
+
+fn parse_argument_list(mut input: impl Iterator<Item = String>) -> Arguments {
     let mut arguments = Arguments::default();
-    let mut input = std::env::args().skip(1);
     while let Some(flag) = input.next() {
         match flag.as_str() {
             "--demo" => arguments.demo = true,
@@ -123,7 +129,15 @@ fn parse_arguments() -> Arguments {
                     .and_then(|value| value.parse().ok())
                     .map(OpenTarget::Channel)
             }
-            _ => {}
+            store::PROFILE_FLAG => arguments.profile = Some(input.next().unwrap_or_default()),
+            other => {
+                if let Some(value) = other
+                    .strip_prefix(store::PROFILE_FLAG)
+                    .and_then(|rest| rest.strip_prefix('='))
+                {
+                    arguments.profile = Some(value.to_owned());
+                }
+            }
         }
     }
     arguments
@@ -161,7 +175,7 @@ fn transport(
     let _ = database;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if endpoint.is_none() {
-        return linux_browser::start(&profile_endpoint());
+        return linux_browser::start(store::profile_port(browser::DEFAULT_PORT));
     }
     Arc::new(session::CdpTransport::new(
         endpoint.unwrap_or(session::DEFAULT_ENDPOINT),
@@ -188,19 +202,7 @@ fn main_window_options(store: &Store, cx: &App) -> WindowOptions {
 
 /// App name, with the profile behind it so two windows can be told apart.
 pub(crate) fn window_title() -> String {
-    match store::profile() {
-        Some(name) => format!("{APP_NAME} ({name})"),
-        None => APP_NAME.to_owned(),
-    }
-}
-
-/// CDP endpoint of the managed browser for the active profile.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn profile_endpoint() -> String {
-    format!(
-        "http://127.0.0.1:{}",
-        store::profile_port(browser::DEFAULT_PORT)
-    )
+    app_base::profile_label(APP_NAME)
 }
 
 const STORE_OPEN_ATTEMPTS: u32 = 20;
@@ -217,9 +219,12 @@ fn open_store(path: &std::path::Path) -> Store {
 }
 
 /// Picks the profile from `--profile` or the environment and exports it, so a relaunch keeps it.
-fn set_up_profile() {
-    let wanted = store::profile_from_args(std::env::args().skip(1))
-        .map(|from_args| from_args.or_else(store::profile_from_env));
+/// A flag without a usable name stops the app, so a typo never opens the default account.
+fn set_up_profile(from_flag: Option<&str>) {
+    let wanted = match from_flag {
+        Some(raw) => store::ProfileName::parse(raw).map(Some),
+        None => Ok(store::profile_from_env()),
+    };
     match wanted.map(store::init_profile) {
         Ok(Some(name)) => {
             // SAFETY: runs as first thing in main, before any other thread exists, so nobody
@@ -238,7 +243,9 @@ fn set_up_profile() {
 }
 
 fn main() {
-    set_up_profile();
+    // parsing has no side effects and reads no profile, so it can go before set_up_profile
+    let arguments = parse_arguments();
+    set_up_profile(arguments.profile.as_deref());
     session::ensure_crypto_provider();
     app_base::version::set_build_version(VERSION_MARKER.trim_start_matches("teams-build:"));
     if let Some(key) = option_env!("TEAMS_RELEASE_PUBLIC_KEY").filter(|key| !key.is_empty())
@@ -264,7 +271,6 @@ fn main() {
     store::report_slow_locks_to(|message| diagnostics::record(message));
     #[cfg(target_os = "linux")]
     app_base::linux_fonts::hide_system_color_emoji();
-    let arguments = parse_arguments();
     if !arguments.demo && arguments.database.is_none() {
         let relaunch_value = std::env::var(updater::RELAUNCH_ENV).ok();
         if let Some(value) = &relaunch_value {
@@ -525,4 +531,43 @@ fn main() {
     linux_browser::stop();
     #[cfg(windows)]
     updater::exit_now();
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::parse_argument_list;
+
+    fn parse(args: &[&str]) -> super::Arguments {
+        parse_argument_list(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn the_profile_flag_is_read_in_both_spellings() {
+        assert_eq!(
+            parse(&["--demo", "--profile", "work"]).profile.as_deref(),
+            Some("work")
+        );
+        assert_eq!(parse(&["--profile=Work"]).profile.as_deref(), Some("Work"));
+        assert_eq!(parse(&["--open", "3"]).profile, None);
+    }
+
+    #[test]
+    fn a_flag_without_value_gives_an_empty_profile() {
+        assert_eq!(parse(&["--profile"]).profile.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn text_for_another_flag_is_no_profile() {
+        let arguments = parse(&["--type", "--profile=x", "--query", "--profile"]);
+        assert_eq!(arguments.profile, None);
+        assert_eq!(arguments.composer_text.as_deref(), Some("--profile=x"));
+        assert_eq!(arguments.switcher_query.as_deref(), Some("--profile"));
+    }
+
+    #[test]
+    fn the_profile_flag_does_not_eat_other_flags_before_it() {
+        let arguments = parse(&["--demo", "--profile", "bt", "--read-only"]);
+        assert!(arguments.demo && arguments.read_only);
+        assert_eq!(arguments.profile.as_deref(), Some("bt"));
+    }
 }

@@ -18,6 +18,13 @@ use crate::transport::{CdpTransport, Transport};
 use crate::trusted_url::may_carry_credentials;
 
 pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:9222";
+/// The port of [`DEFAULT_ENDPOINT`].
+pub const DEFAULT_PORT: u16 = 9222;
+
+/// The CDP endpoint on this machine for `port`.
+pub fn local_endpoint(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
 pub const UNSEAL_SCRIPT: &str = include_str!("../assets/unseal.js");
 pub(crate) static FETCH_SCRIPT: LazyLock<String> =
     LazyLock::new(|| include_str!("../assets/fetch.js").replace("__UNSEAL__", UNSEAL_SCRIPT));
@@ -650,6 +657,11 @@ mod tests {
 
     use super::*;
     use crate::test_tab::{ScriptedTab, page_result};
+
+    #[test]
+    fn the_default_endpoint_is_the_local_endpoint_of_the_default_port() {
+        assert_eq!(local_endpoint(DEFAULT_PORT), DEFAULT_ENDPOINT);
+    }
     use crate::transport::{BoxFuture, Diagnosis, OpenedTab};
 
     #[derive(Default)]

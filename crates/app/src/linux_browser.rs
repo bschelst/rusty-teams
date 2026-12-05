@@ -395,12 +395,12 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
     }
 }
 
-/// Gives a named profile its own browser profile folder and CDP port. The default profile keeps
-/// the old folder, so nobody has to sign in again after an update.
-fn profile_config(config: browser::Config) -> browser::Browser {
-    let port = store::profile_port(config.port);
-    let config = match store::profile() {
-        Some(_) => {
+/// Gives a named profile its own browser profile folder, and the browser the CDP `port` the
+/// transport talks to. The default profile keeps the old folder, so nobody has to sign in
+/// again after an update.
+fn profile_config(config: browser::Config, profile: Option<&str>, port: u16) -> browser::Config {
+    let config = match profile {
+        Some(name) => {
             // Keep the engine's own folder name (chrome or firefox), only add the profile
             let base = config
                 .profile
@@ -408,15 +408,19 @@ fn profile_config(config: browser::Config) -> browser::Browser {
                 .next()
                 .unwrap_or(browser::PROFILE_NAME)
                 .to_owned();
-            config.with_profile_name(&store::profile_suffixed(&base))
+            config.with_profile_name(&format!("{base}-{name}"))
         }
         None => config,
     };
-    browser::Browser::new(config.with_port(port))
+    config.with_port(port)
 }
 
-pub fn start(endpoint: &str) -> Arc<dyn session::Transport> {
-    let browser = match browser::Config::detect().map(profile_config) {
+/// Starts the managed browser on `port`, the CDP port of the active profile.
+pub fn start(port: u16) -> Arc<dyn session::Transport> {
+    let endpoint = &session::local_endpoint(port);
+    let browser = match browser::Config::detect()
+        .map(|config| browser::Browser::new(profile_config(config, store::profile(), port)))
+    {
         Ok(browser) => browser,
         Err(error) => {
             log::warn!("Could not detect Chrome/Chromium on system: {error}");
@@ -661,6 +665,42 @@ impl session::Transport for LinuxTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn linux_config() -> browser::Config {
+        let to_local = |path: &str| path.to_owned();
+        let inputs = browser::ConfigInputs {
+            windows_variables: std::collections::HashMap::new(),
+            linux_data_dir: Some(std::path::PathBuf::from("/home/u/.local/share")),
+            home_dir: None,
+            to_local: &to_local,
+        };
+        browser::Config::resolve(browser::Platform::Linux, browser::DEFAULT_PORT, &inputs).unwrap()
+    }
+
+    #[test]
+    fn the_default_profile_keeps_its_browser_folder() {
+        let config = profile_config(linux_config(), None, browser::DEFAULT_PORT);
+        assert_eq!(config.profile, "/home/u/.local/share/rusty-teams-chrome");
+        assert_eq!(config.port, browser::DEFAULT_PORT);
+    }
+
+    #[test]
+    fn a_named_profile_gets_its_own_folder_mode_file_and_port() {
+        let config = profile_config(linux_config(), Some("work"), 9345);
+        assert_eq!(
+            config.profile,
+            "/home/u/.local/share/rusty-teams-chrome-work"
+        );
+        assert!(config.mode_file.ends_with("rusty-teams-chrome-work.mode"));
+        assert_eq!(config.port, 9345);
+    }
+
+    #[test]
+    fn a_firefox_profile_keeps_the_firefox_name() {
+        let firefox = linux_config().with_profile_name(browser::FIREFOX_PROFILE_NAME);
+        let config = profile_config(firefox, Some("work"), 9345);
+        assert!(config.profile.ends_with("/rusty-teams-firefox-work"));
+    }
 
     fn tab(app: Option<browser::App>, login: bool, parked: bool) -> browser::Tab {
         browser::Tab {

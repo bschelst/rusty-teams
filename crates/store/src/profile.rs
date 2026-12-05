@@ -72,28 +72,6 @@ fn is_valid_name(name: &str) -> bool {
         && name.chars().all(allowed)
 }
 
-/// Finds `--profile <name>` or `--profile=<name>` in the arguments (program name excluded).
-/// A flag without a usable name is an error, so a typo never opens the default account.
-pub fn profile_from_args<I, S>(args: I) -> Result<Option<ProfileName>, InvalidProfileName>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        let arg = arg.as_ref();
-        let value = if arg == PROFILE_FLAG {
-            args.next().map(|value| value.as_ref().to_owned())
-        } else if let Some(value) = arg.strip_prefix("--profile=") {
-            Some(value.to_owned())
-        } else {
-            continue;
-        };
-        return ProfileName::parse(&value.unwrap_or_default()).map(Some);
-    }
-    Ok(None)
-}
-
 /// Fixes the profile for this process, `None` is the default profile.
 /// The first call wins, later calls return what is already set.
 pub fn init_profile(name: Option<ProfileName>) -> Option<&'static str> {
@@ -203,16 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn the_flag_is_found_in_both_spellings() {
-        assert_eq!(
-            profile_from_args(["--demo", "--profile", "work"]),
-            Ok(Some(name("work")))
-        );
-        assert_eq!(profile_from_args(["--profile=b"]), Ok(Some(name("b"))));
-        assert_eq!(profile_from_args(["--open", "3"]), Ok(None));
-    }
-
-    #[test]
     fn a_bad_env_value_is_ignored() {
         assert_eq!(env_name(Some("BT".into())), Some(name("bt")));
         assert_eq!(env_name(Some("b t".into())), None);
@@ -221,22 +189,9 @@ mod tests {
     }
 
     #[test]
-    fn a_name_in_capitals_is_the_same_profile() {
-        assert_eq!(profile_from_args(["--profile", "BT"]), Ok(Some(name("bt"))));
-        assert_eq!(
-            profile_from_args(["--profile=Work"]),
-            Ok(Some(name("work")))
-        );
-    }
-
-    #[test]
-    fn a_flag_without_a_good_name_is_refused() {
-        for args in [
-            &["--profile"][..],
-            &["--profile="],
-            &["--profile", "--demo"],
-        ] {
-            assert!(profile_from_args(args).is_err(), "{args:?}");
+    fn a_missing_or_flag_like_name_is_refused() {
+        for raw in ["", "--demo", "-x", "a b"] {
+            assert!(ProfileName::parse(raw).is_err(), "{raw:?}");
         }
     }
 

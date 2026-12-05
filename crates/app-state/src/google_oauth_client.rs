@@ -9,6 +9,12 @@ use chatsvc::GoogleOAuth;
 
 pub const CLIENT_ID_KEY: &str = "calendar.google_client_id";
 const SERVICE: &str = "rusty-teams.google-oauth";
+
+/// Keyring service of the active profile. ACCOUNT is fixed, so without the profile in the
+/// name two profiles would share one secret. The default profile keeps the old name.
+fn service() -> String {
+    store::profile_suffixed(SERVICE)
+}
 const ACCOUNT: &str = "desktop";
 
 pub enum GoogleClientSave {
@@ -92,7 +98,7 @@ pub async fn save(
 async fn load_secret() -> Result<String, GoogleClientSaveError> {
     spawn_blocking(move || {
         let entry =
-            keyring::Entry::new(SERVICE, ACCOUNT).map_err(|_| GoogleClientSaveError::Failed)?;
+            keyring::Entry::new(&service(), ACCOUNT).map_err(|_| GoogleClientSaveError::Failed)?;
         entry
             .get_password()
             .map_err(|_| GoogleClientSaveError::Failed)
@@ -104,7 +110,7 @@ async fn store_secret(secret: &str) -> Result<(), GoogleClientSaveError> {
     let secret = secret.to_owned();
     spawn_blocking(move || {
         let entry =
-            keyring::Entry::new(SERVICE, ACCOUNT).map_err(|_| GoogleClientSaveError::Failed)?;
+            keyring::Entry::new(&service(), ACCOUNT).map_err(|_| GoogleClientSaveError::Failed)?;
         entry
             .set_password(&secret)
             .map_err(|_| GoogleClientSaveError::Failed)
@@ -115,7 +121,7 @@ async fn store_secret(secret: &str) -> Result<(), GoogleClientSaveError> {
 async fn delete_secret() -> Result<(), GoogleClientSaveError> {
     spawn_blocking(move || {
         let entry =
-            keyring::Entry::new(SERVICE, ACCOUNT).map_err(|_| GoogleClientSaveError::Failed)?;
+            keyring::Entry::new(&service(), ACCOUNT).map_err(|_| GoogleClientSaveError::Failed)?;
         match entry.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),

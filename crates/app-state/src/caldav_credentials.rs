@@ -2,18 +2,24 @@
 
 const SERVICE: &str = "rusty-teams.caldav";
 
+/// Keyring service of the active profile, so two profiles with the same calendar account
+/// dont overwrite each others password. The default profile keeps the old name.
+fn service() -> String {
+    store::profile_suffixed(SERVICE)
+}
+
 pub fn store_password(account_id: &str, password: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = keyring::Entry::new(&service(), account_id).map_err(|e| e.to_string())?;
     entry.set_password(password).map_err(|e| e.to_string())
 }
 
 pub fn load_password(account_id: &str) -> Result<String, String> {
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = keyring::Entry::new(&service(), account_id).map_err(|e| e.to_string())?;
     entry.get_password().map_err(|e| e.to_string())
 }
 
 pub fn delete_password(account_id: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = keyring::Entry::new(&service(), account_id).map_err(|e| e.to_string())?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),
