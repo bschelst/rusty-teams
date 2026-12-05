@@ -78,8 +78,9 @@ async fn run(arguments: Arguments) -> BoxedResult<()> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // same profile as the app that started us, so the cli reads the right cache
-    let _ = store::init_profile(store::profile_from_env());
+    // same profile as the app that started us, so the cli reads the right cache. A bad name
+    // in the env is allready dropped by profile_from_env, so there is no error to handle here
+    store::init_profile(store::profile_from_env());
     match run(Arguments::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

@@ -220,7 +220,7 @@ fn open_store(path: &std::path::Path) -> Store {
 fn set_up_profile() {
     let wanted = store::profile_from_args(std::env::args().skip(1))
         .map(|from_args| from_args.or_else(store::profile_from_env));
-    match wanted.and_then(store::init_profile) {
+    match wanted.map(store::init_profile) {
         Ok(Some(name)) => {
             // SAFETY: runs as first thing in main, before any other thread exists, so nobody
             // reads the environment at teh same moment.

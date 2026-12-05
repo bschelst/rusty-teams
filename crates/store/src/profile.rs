@@ -25,8 +25,31 @@ const AGENT_PORT_BASE: u16 = 40616;
 
 static PROFILE: OnceLock<Option<String>> = OnceLock::new();
 
+/// A profile name that did not pass the check, as the user typed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidProfileName(pub String);
+
+/// A checked profile name: lowercase, 1 to [`MAX_NAME_LEN`] letters, digits or '-', no '-'
+/// in front. Only [`ProfileName::parse`] makes one, so the check lives in one place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileName(String);
+
+impl ProfileName {
+    /// Lowercases `raw` and checks it. BT and bt are the same profile, Windows paths dont
+    /// care about case anyway.
+    pub fn parse(raw: &str) -> Result<ProfileName, InvalidProfileName> {
+        let name = raw.to_ascii_lowercase();
+        if is_valid_name(&name) {
+            Ok(ProfileName(name))
+        } else {
+            Err(InvalidProfileName(raw.to_owned()))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl std::fmt::Display for InvalidProfileName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -40,23 +63,18 @@ impl std::fmt::Display for InvalidProfileName {
 
 impl std::error::Error for InvalidProfileName {}
 
-/// Checks a name. It ends up in folder names and a lock name, so only a safe set is allowed.
-pub fn validate_profile_name(name: &str) -> Result<(), InvalidProfileName> {
+/// The name ends up in folder names and a lock name, so only a safe set is allowed.
+fn is_valid_name(name: &str) -> bool {
     let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-    let ok = !name.is_empty()
+    !name.is_empty()
         && name.len() <= MAX_NAME_LEN
         && !name.starts_with('-')
-        && name.chars().all(allowed);
-    if ok {
-        Ok(())
-    } else {
-        Err(InvalidProfileName(name.to_owned()))
-    }
+        && name.chars().all(allowed)
 }
 
 /// Finds `--profile <name>` or `--profile=<name>` in the arguments (program name excluded).
 /// A flag without a usable name is an error, so a typo never opens the default account.
-pub fn profile_from_args<I, S>(args: I) -> Result<Option<String>, InvalidProfileName>
+pub fn profile_from_args<I, S>(args: I) -> Result<Option<ProfileName>, InvalidProfileName>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -71,24 +89,15 @@ where
         } else {
             continue;
         };
-        let value = value.unwrap_or_default().to_ascii_lowercase();
-        validate_profile_name(&value)?;
-        return Ok(Some(value));
+        return ProfileName::parse(&value.unwrap_or_default()).map(Some);
     }
     Ok(None)
 }
 
-/// Fixes the profile for this process. An empty name means the default profile.
+/// Fixes the profile for this process, `None` is the default profile.
 /// The first call wins, later calls return what is already set.
-pub fn init_profile(name: Option<String>) -> Result<Option<&'static str>, InvalidProfileName> {
-    // BT and bt are the same profile, Windows paths dont care about case anyway
-    let name = name
-        .map(|name| name.to_ascii_lowercase())
-        .filter(|name| !name.is_empty());
-    if let Some(name) = &name {
-        validate_profile_name(name)?;
-    }
-    Ok(PROFILE.get_or_init(|| name).as_deref())
+pub fn init_profile(name: Option<ProfileName>) -> Option<&'static str> {
+    PROFILE.get_or_init(|| name.map(|name| name.0)).as_deref()
 }
 
 /// The active profile, `None` for the default one and when [`init_profile`] never ran.
@@ -99,14 +108,12 @@ pub fn profile() -> Option<&'static str> {
 
 /// The profile from [`PROFILE_ENV`]. A bad value there is ignored, only the flag is strict,
 /// because the env var is mostly something we did set ourself for a relaunch.
-pub fn profile_from_env() -> Option<String> {
+pub fn profile_from_env() -> Option<ProfileName> {
     env_name(std::env::var(PROFILE_ENV).ok())
 }
 
-fn env_name(value: Option<String>) -> Option<String> {
-    value
-        .map(|name| name.to_ascii_lowercase())
-        .filter(|name| validate_profile_name(name).is_ok())
+fn env_name(value: Option<String>) -> Option<ProfileName> {
+    value.and_then(|name| ProfileName::parse(&name).ok())
 }
 
 /// `base` for the default profile, `base-<profile>` for a named one.
@@ -158,10 +165,27 @@ fn port_in(profile: Option<&str>, default: u16, base: u16) -> u16 {
 mod tests {
     use super::*;
 
+    // builds the expected value direct, parse is what we test
+    fn name(text: &str) -> ProfileName {
+        ProfileName(text.to_owned())
+    }
+
+    #[test]
+    fn parse_lowercases_and_keeps_the_typed_name_in_the_error() {
+        assert_eq!(
+            ProfileName::parse("Work").map(|n| n.as_str().to_owned()),
+            Ok("work".into())
+        );
+        assert_eq!(
+            ProfileName::parse("B T"),
+            Err(InvalidProfileName("B T".into()))
+        );
+    }
+
     #[test]
     fn names_are_limited_to_a_safe_set() {
         for good in ["work", "a", "client-2", &"x".repeat(MAX_NAME_LEN)] {
-            assert!(validate_profile_name(good).is_ok(), "{good}");
+            assert!(is_valid_name(good), "{good}");
         }
         for bad in [
             "",
@@ -174,7 +198,7 @@ mod tests {
             "é",
             &"x".repeat(MAX_NAME_LEN + 1),
         ] {
-            assert!(validate_profile_name(bad).is_err(), "{bad}");
+            assert!(!is_valid_name(bad), "{bad}");
         }
     }
 
@@ -182,15 +206,15 @@ mod tests {
     fn the_flag_is_found_in_both_spellings() {
         assert_eq!(
             profile_from_args(["--demo", "--profile", "work"]),
-            Ok(Some("work".into()))
+            Ok(Some(name("work")))
         );
-        assert_eq!(profile_from_args(["--profile=b"]), Ok(Some("b".into())));
+        assert_eq!(profile_from_args(["--profile=b"]), Ok(Some(name("b"))));
         assert_eq!(profile_from_args(["--open", "3"]), Ok(None));
     }
 
     #[test]
     fn a_bad_env_value_is_ignored() {
-        assert_eq!(env_name(Some("BT".into())), Some("bt".into()));
+        assert_eq!(env_name(Some("BT".into())), Some(name("bt")));
         assert_eq!(env_name(Some("b t".into())), None);
         assert_eq!(env_name(Some(String::new())), None);
         assert_eq!(env_name(None), None);
@@ -198,13 +222,10 @@ mod tests {
 
     #[test]
     fn a_name_in_capitals_is_the_same_profile() {
-        assert_eq!(
-            profile_from_args(["--profile", "BT"]),
-            Ok(Some("bt".into()))
-        );
+        assert_eq!(profile_from_args(["--profile", "BT"]), Ok(Some(name("bt"))));
         assert_eq!(
             profile_from_args(["--profile=Work"]),
-            Ok(Some("work".into()))
+            Ok(Some(name("work")))
         );
     }
 
