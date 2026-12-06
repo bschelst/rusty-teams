@@ -5,7 +5,20 @@ use crate::McpEndpoint;
 /// Our entry in an agent config: `teams`, or `teams-<account>` for a named account, so
 /// installing from a second account does not overwrite the first one.
 pub(super) fn server_name() -> String {
-    store::account::scoped("teams").into_owned()
+    server_name_for(store::account::current())
+}
+
+fn server_name_for(account: Option<&str>) -> String {
+    store::account::scoped_for("teams", account).into_owned()
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn a_named_account_gets_its_own_entry_name() {
+        assert_eq!(super::server_name_for(None), "teams");
+        assert_eq!(super::server_name_for(Some("work")), "teams-work");
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

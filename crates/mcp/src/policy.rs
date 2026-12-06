@@ -208,7 +208,8 @@ mod tests {
     #[test]
     fn default_is_closed() {
         let policy = AgentPolicy::default();
-        assert_eq!(policy.port, default_port());
+        // tests never select an account, so this is the plain default
+        assert_eq!(policy.port, DEFAULT_PORT);
         assert!(
             !policy.enabled
                 && !policy.write

@@ -51,7 +51,14 @@ enum Command {
 
 async fn run(arguments: Arguments) -> BoxedResult<()> {
     let started = Instant::now();
-    let endpoint = arguments.endpoint.unwrap_or_else(account_endpoint);
+    let endpoint = match arguments.endpoint {
+        Some(endpoint) => endpoint,
+        // the port probe runs ss or lsof, so it stays off the async thread
+        None => tokio::task::spawn_blocking(account_endpoint).await??,
+    };
+    if let Some(account) = store::account::current() {
+        eprintln!("account {account}, endpoint {endpoint}");
+    }
     let graph = Graph::new(Session::connect(&endpoint).await?);
     match arguments.command {
         Command::Me => {
@@ -84,17 +91,19 @@ async fn run(arguments: Arguments) -> BoxedResult<()> {
 
 /// The browser of the selected account. A named account can run on any of its candidate
 /// ports, so look which one holds its profile, the same way the app picks it.
-fn account_endpoint() -> String {
+fn account_endpoint() -> Result<String, String> {
     let Some(account) = store::account::current() else {
-        return DEFAULT_ENDPOINT.to_owned();
+        return Ok(DEFAULT_ENDPOINT.to_owned());
     };
     let candidates = store::account::port_candidates(browser::DEFAULT_PORT);
-    let port = browser::Config::detect()
-        .ok()
-        .map(|config| browser::SystemLauncher::new(config.with_account(Some(account))))
-        .and_then(|launcher| browser::own_port(&launcher, &candidates))
-        .unwrap_or(candidates[0]);
-    format!("http://127.0.0.1:{port}")
+    let config = browser::Config::detect()
+        .map_err(|error| format!("no sign-in browser found for account {account}: {error}"))?;
+    let launcher = browser::SystemLauncher::new(config.with_account(Some(account)));
+    // never guess a port: one of another account would sync its session into our cache
+    let port = browser::own_port(&launcher, &candidates).ok_or_else(|| {
+        format!("all ports of account {account} are held by other browsers, pass --endpoint")
+    })?;
+    Ok(format!("http://127.0.0.1:{port}"))
 }
 
 #[tokio::main]

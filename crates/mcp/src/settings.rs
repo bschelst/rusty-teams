@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use rand::RngCore;
 use store::Store;
 
-use crate::policy::{Access, AgentPolicy, default_port};
+use crate::policy::{Access, AgentPolicy, DEFAULT_PORT, default_port};
 
 const SETTINGS_KEY: &str = "mcp.settings";
 /// Before 0.6.2 the policy shared this key with the agent settings, so each save erased the other.
@@ -75,6 +75,16 @@ fn parse_access(value: &str) -> Access {
     Access::Selected(ids)
 }
 
+/// A named account never runs on [`DEFAULT_PORT`]. Builds before this saved 40615 for every
+/// account, so a named one collided with the default account; that value moves to its own port.
+fn saved_port(value: &str, named_account: bool, default: u16) -> u16 {
+    match value.parse() {
+        Ok(DEFAULT_PORT) if named_account => default,
+        Ok(port) => port,
+        Err(_) => default,
+    }
+}
+
 fn serialize(policy: &AgentPolicy) -> String {
     [
         ("enabled", policy.enabled.to_string()),
@@ -102,7 +112,9 @@ fn parse(text: &str) -> AgentPolicy {
         let flag = value == "true";
         match key {
             "enabled" => policy.enabled = flag,
-            "port" => policy.port = value.parse().unwrap_or_else(|_| default_port()),
+            "port" => {
+                policy.port = saved_port(value, store::account::current().is_some(), default_port())
+            }
             "chats" => policy.chats = parse_access(value),
             "channels" => policy.channels = parse_access(value),
             "write" | "propose" => policy.write = flag,
@@ -119,6 +131,14 @@ fn parse(text: &str) -> AgentPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_account_moves_off_the_default_port() {
+        assert_eq!(saved_port("40615", false, 40615), 40615);
+        assert_eq!(saved_port("40615", true, 41000), 41000);
+        assert_eq!(saved_port("40700", true, 41000), 40700);
+        assert_eq!(saved_port("x", false, 40615), 40615);
+    }
 
     #[test]
     fn round_trips_every_field() {
