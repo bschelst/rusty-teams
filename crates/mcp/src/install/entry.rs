@@ -2,7 +2,11 @@ use serde_json::{Value, json};
 
 use crate::McpEndpoint;
 
-pub(super) const SERVER_NAME: &str = "teams";
+/// Our entry in an agent config: `teams`, or `teams-<account>` for a named account, so
+/// installing from a second account does not overwrite the first one.
+pub(super) fn server_name() -> String {
+    store::account::scoped("teams").into_owned()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ServerEntry {

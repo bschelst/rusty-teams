@@ -399,11 +399,7 @@ async fn hide_after_login(browser: browser::Browser, headless_notify: Arc<Notify
 }
 
 fn account_config(config: browser::Config, account: Option<&str>) -> browser::Config {
-    let name = match config.engine {
-        browser::Engine::Chromium => browser::PROFILE_NAME,
-        browser::Engine::Firefox => browser::FIREFOX_PROFILE_NAME,
-    };
-    config.with_profile_name(&store::account::scoped_for(name, account))
+    config.with_account(account)
 }
 
 fn with_own_port(config: browser::Config, candidates: &[u16]) -> browser::Config {

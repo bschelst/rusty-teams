@@ -2,18 +2,24 @@
 
 const SERVICE: &str = "rusty-teams.caldav";
 
+/// The keyring entry of a CalDAV account. A named account scopes it like the Google OAuth
+/// client, so two accounts with the same calendar dont overwrite each others password.
+fn entry(account_id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(SERVICE, &store::account::scoped(account_id)).map_err(|e| e.to_string())
+}
+
 pub fn store_password(account_id: &str, password: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = entry(account_id)?;
     entry.set_password(password).map_err(|e| e.to_string())
 }
 
 pub fn load_password(account_id: &str) -> Result<String, String> {
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = entry(account_id)?;
     entry.get_password().map_err(|e| e.to_string())
 }
 
 pub fn delete_password(account_id: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
+    let entry = entry(account_id)?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),

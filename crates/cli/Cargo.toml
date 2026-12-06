@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
+browser.workspace = true
 graph.workspace = true
 session.workspace = true
 store.workspace = true

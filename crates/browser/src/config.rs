@@ -283,6 +283,19 @@ impl Config {
         self
     }
 
+    /// The sign-in profile of a named account: the engine's own folder name with `-<account>`
+    /// behind it. Without an account the default folder stays.
+    pub fn with_account(self, account: Option<&str>) -> Config {
+        let base = match self.engine {
+            Engine::Chromium => PROFILE_NAME,
+            Engine::Firefox => FIREFOX_PROFILE_NAME,
+        };
+        match account {
+            Some(name) => self.with_profile_name(&format!("{base}-{name}")),
+            None => self.with_profile_name(base),
+        }
+    }
+
     pub fn with_profile_name(mut self, name: &str) -> Config {
         let separator = if self.platform.uses_unix_paths() {
             "/"
@@ -569,6 +582,32 @@ mod tests {
         assert_eq!(
             config.mode_file,
             PathBuf::from("/home/u/.local/share/rusty-teams-chrome.mode")
+        );
+    }
+
+    #[test]
+    fn an_account_gets_its_own_profile_folder_and_mode_file() {
+        let to_local = |path: &str| path.to_owned();
+        let inputs = ConfigInputs {
+            windows_variables: HashMap::new(),
+            linux_data_dir: Some(PathBuf::from("/home/u/.local/share")),
+            home_dir: None,
+            to_local: &to_local,
+        };
+        let config = Config::resolve(Platform::Linux, 9222, &inputs).unwrap();
+        let default = config.clone().with_account(None);
+        assert_eq!(default.profile, config.profile);
+        assert_eq!(default.mode_file, config.mode_file);
+        let work = config.clone().with_account(Some("work"));
+        assert_eq!(work.profile, "/home/u/.local/share/rusty-teams-chrome-work");
+        assert!(work.mode_file.ends_with("rusty-teams-chrome-work.mode"));
+        let mut firefox = config;
+        firefox.engine = Engine::Firefox;
+        assert!(
+            firefox
+                .with_account(Some("work"))
+                .profile
+                .ends_with("rusty-teams-firefox-work")
         );
     }
 

@@ -7,6 +7,7 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use graph::Graph;
 use session::{DEFAULT_ENDPOINT, Session};
+use store::account::ACCOUNT_FLAG;
 
 type BoxedResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -16,8 +17,12 @@ type BoxedResult<T> = Result<T, Box<dyn std::error::Error>>;
     about = "Read-only end-to-end check of the Teams session, Graph and cache layers"
 )]
 struct Arguments {
-    #[arg(long, default_value = DEFAULT_ENDPOINT)]
-    endpoint: String,
+    /// CDP endpoint. Default: the sign-in browser of --account, else the default account
+    #[arg(long)]
+    endpoint: Option<String>,
+    /// Named account, the same as the app's --account: its cache and its browser
+    #[arg(long, global = true)]
+    account: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -46,7 +51,8 @@ enum Command {
 
 async fn run(arguments: Arguments) -> BoxedResult<()> {
     let started = Instant::now();
-    let graph = Graph::new(Session::connect(&arguments.endpoint).await?);
+    let endpoint = arguments.endpoint.unwrap_or_else(account_endpoint);
+    let graph = Graph::new(Session::connect(&endpoint).await?);
     match arguments.command {
         Command::Me => {
             let me = graph.me().await?;
@@ -76,9 +82,32 @@ async fn run(arguments: Arguments) -> BoxedResult<()> {
     Ok(())
 }
 
+/// The browser of the selected account. A named account can run on any of its candidate
+/// ports, so look which one holds its profile, the same way the app picks it.
+fn account_endpoint() -> String {
+    let Some(account) = store::account::current() else {
+        return DEFAULT_ENDPOINT.to_owned();
+    };
+    let candidates = store::account::port_candidates(browser::DEFAULT_PORT);
+    let port = browser::Config::detect()
+        .ok()
+        .map(|config| browser::SystemLauncher::new(config.with_account(Some(account))))
+        .and_then(|launcher| browser::own_port(&launcher, &candidates))
+        .unwrap_or(candidates[0]);
+    format!("http://127.0.0.1:{port}")
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(Arguments::parse()).await {
+    let arguments = Arguments::parse();
+    // before anything reads a path, else the cache of the default account is used
+    if let Some(account) = &arguments.account
+        && let Err(error) = store::account::select(account)
+    {
+        eprintln!("error: {ACCOUNT_FLAG}: {error}");
+        return ExitCode::from(2);
+    }
+    match run(arguments).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");

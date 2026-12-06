@@ -2,6 +2,12 @@ use std::collections::BTreeSet;
 
 pub const DEFAULT_PORT: u16 = 40615;
 
+/// The port an account starts with when it has none saved. The default account keeps
+/// [`DEFAULT_PORT`], a named one gets its own, so two accounts with agents on dont share it.
+pub fn default_port() -> u16 {
+    store::account::port_candidates(DEFAULT_PORT)[0]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Access {
     #[default]
@@ -44,7 +50,7 @@ impl Default for AgentPolicy {
     fn default() -> Self {
         AgentPolicy {
             enabled: false,
-            port: DEFAULT_PORT,
+            port: default_port(),
             chats: Access::None,
             channels: Access::None,
             write: false,
@@ -202,7 +208,7 @@ mod tests {
     #[test]
     fn default_is_closed() {
         let policy = AgentPolicy::default();
-        assert_eq!(policy.port, DEFAULT_PORT);
+        assert_eq!(policy.port, default_port());
         assert!(
             !policy.enabled
                 && !policy.write

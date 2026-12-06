@@ -158,11 +158,30 @@ mod platform {
 
     const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
+    /// macOS takes 104 bytes for a unix socket path (`sun_path`), Linux 108. Stay below both.
+    const MAX_SOCKET_PATH: usize = 100;
+
     pub(super) fn socket_path(name: &str) -> PathBuf {
         let directory = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        directory.join(format!("{name}-{}.sock", user_name()))
+        socket_path_in(&directory, name, &user_name())
+    }
+
+    /// `<name>-<user>.sock`, or a short hashed name when that path gets too long: on macOS
+    /// the temp folder alone is about 50 bytes, a long account plus a long user name went over
+    /// the limit and the bind failed. The hash is stable, so every start finds the same file.
+    pub(super) fn socket_path_in(directory: &std::path::Path, name: &str, user: &str) -> PathBuf {
+        let path = directory.join(format!("{name}-{user}.sock"));
+        if path.as_os_str().len() <= MAX_SOCKET_PATH {
+            return path;
+        }
+        let hash = format!("{name}-{user}")
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            });
+        directory.join(format!("rusty-teams-{hash:016x}.sock"))
     }
 
     enum Bound {
@@ -212,6 +231,25 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_socket_path_gets_a_short_stable_name() {
+        let mac_temp = std::path::Path::new("/var/folders/xy/abcdefghijklmnopqrstuvwxyz0000/T");
+        let short = platform::socket_path_in(mac_temp, "rusty-teams", "bart");
+        assert_eq!(short, mac_temp.join("rusty-teams-bart.sock"));
+        let name = format!("rusty-teams-{}", "a".repeat(32));
+        let long = platform::socket_path_in(mac_temp, &name, "a-rather-long-user-name");
+        assert!(long.as_os_str().len() <= 100, "{long:?}");
+        assert_eq!(
+            long,
+            platform::socket_path_in(mac_temp, &name, "a-rather-long-user-name")
+        );
+        assert_ne!(
+            long,
+            platform::socket_path_in(mac_temp, &name, "someone-else-entirely")
+        );
+    }
 
     #[test]
     fn second_claim_forwards_and_stale_socket_is_reclaimed() {
