@@ -1,8 +1,15 @@
 //! The kopermail-gateway option: run the sign-in browser on a machine the company
-//! trusts. Address, fingerprint and user in the account's own store, the password in
-//! the OS keyring. Read once at start, a change needs a restart.
+//! trusts. Address, fingerprint and user in gateway.json in the account's data folder,
+//! the password in the OS keyring. Not in the cache database: a sign-out deletes that,
+//! and the gateway is a setting of this machine, not of the signed in account. Read once
+//! at start, a change needs a restart.
+
+use std::path::{Path, PathBuf};
 
 use gateway_client::{GatewayTarget, Secret};
+use serde::{Deserialize, Serialize};
+
+pub const GATEWAY_FILE: &str = "gateway.json";
 
 const META_ENABLED: &str = "gateway.enabled";
 const META_ADDRESS: &str = "gateway.address";
@@ -10,7 +17,8 @@ const META_FINGERPRINT: &str = "gateway.fingerprint";
 const META_USER: &str = "gateway.user";
 const SERVICE: &str = "rusty-teams.gateway";
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GatewaySettings {
     pub enabled: bool,
     pub address: String,
@@ -20,6 +28,24 @@ pub struct GatewaySettings {
 
 impl GatewaySettings {
     pub fn load(store: &store::Store) -> Self {
+        Self::load_from(settings_path().as_deref(), store)
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = settings_path().ok_or("no data folder for the gateway settings")?;
+        self.save_to(&path)
+    }
+
+    /// The file, or else what a earlier build kept in the store (it moves on the next save).
+    fn load_from(path: Option<&Path>, store: &store::Store) -> Self {
+        if let Some(path) = path
+            && let Ok(text) = std::fs::read_to_string(path)
+        {
+            match serde_json::from_str(&text) {
+                Ok(settings) => return settings,
+                Err(error) => log::warn!("{GATEWAY_FILE} not read: {error}"),
+            }
+        }
         let meta = |key| store.meta(key).ok().flatten().unwrap_or_default();
         GatewaySettings {
             enabled: meta(META_ENABLED) == "1",
@@ -29,12 +55,21 @@ impl GatewaySettings {
         }
     }
 
-    pub fn save(&self, store: &store::Store) -> Result<(), String> {
-        let set = |key, value: &str| store.set_meta(key, value).map_err(|e| e.to_string());
-        set(META_ADDRESS, self.address.trim())?;
-        set(META_FINGERPRINT, self.fingerprint.trim())?;
-        set(META_USER, self.user.trim())?;
-        set(META_ENABLED, if self.enabled { "1" } else { "0" })
+    /// Trimmed, through a temp file and a rename so a crash never leaves half a file.
+    fn save_to(&self, path: &Path) -> Result<(), String> {
+        let trimmed = GatewaySettings {
+            enabled: self.enabled,
+            address: self.address.trim().to_owned(),
+            fingerprint: self.fingerprint.trim().to_owned(),
+            user: self.user.trim().to_owned(),
+        };
+        let text = serde_json::to_string_pretty(&trimmed).map_err(|e| e.to_string())?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, path).map_err(|e| e.to_string())
     }
 
     /// What is wrong with the fields, None when the gateway can be used.
@@ -65,6 +100,10 @@ impl GatewaySettings {
         store::account::scoped(&format!("{}@{}", self.user.trim(), self.address.trim()))
             .into_owned()
     }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    app_base::support::local_data_dir().map(|root| root.join(GATEWAY_FILE))
 }
 
 /// host:port with a real port, also [v6]:port.
@@ -158,6 +197,24 @@ mod tests {
             change(&mut settings);
             assert_eq!(settings.problem(), Some(want), "{settings:?}");
         }
+    }
+
+    #[test]
+    fn the_file_survives_without_the_store_and_wins_over_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(GATEWAY_FILE);
+        let store = store::Store::open_in_memory().unwrap();
+        // a earlier build kept it in the store: still read
+        store.set_meta(META_ADDRESS, "old:9443").unwrap();
+        assert_eq!(GatewaySettings::load_from(Some(&path), &store).address, "old:9443");
+        let mut settings = good();
+        settings.address = " vm:9443 ".into();
+        settings.save_to(&path).unwrap();
+        let fresh = store::Store::open_in_memory().unwrap();
+        let loaded = GatewaySettings::load_from(Some(&path), &fresh);
+        assert_eq!(loaded.address, "vm:9443");
+        assert_eq!(loaded, GatewaySettings { address: "vm:9443".into(), ..good() });
+        assert_eq!(GatewaySettings::load_from(Some(&path), &store).address, "vm:9443");
     }
 
     #[test]
