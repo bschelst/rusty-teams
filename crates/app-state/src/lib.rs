@@ -33,6 +33,7 @@ pub mod emoji;
 pub mod external_browser;
 pub mod find_in_chat;
 pub mod forward_selection;
+pub mod gateway_settings;
 pub mod gifs;
 pub mod google_calendar_sync;
 pub mod google_oauth_client;

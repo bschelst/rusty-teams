@@ -9,6 +9,7 @@ mod agent_direct;
 pub mod agents;
 #[cfg(target_os = "macos")]
 mod app_menu;
+mod gateway_browser;
 pub mod call;
 mod i18n;
 mod inline_video;
@@ -185,12 +186,19 @@ fn drop_work_profile() {
 
 fn transport(
     endpoint: Option<&str>,
+    gateway: Option<gateway_client::GatewayTarget>,
     database: Option<&std::path::Path>,
     account: &app_base::account_context::AccountContext,
     #[cfg(windows)] sign_in_title: String,
     #[cfg(windows)] os_sso: bool,
     #[cfg(not(windows))] store: &Arc<Store>,
 ) -> Arc<dyn session::Transport> {
+    // --endpoint wins, it is a explicit choice
+    if endpoint.is_none()
+        && let Some(transport) = gateway.and_then(gateway_browser::start)
+    {
+        return transport;
+    }
     #[cfg(windows)]
     if endpoint.is_none() {
         let webview_folder = match account.context {
@@ -468,9 +476,15 @@ fn main() {
             // first, without app-state depending on this platform-only module (ADR 0031).
             state::browser_control::set_stop_hook(linux_browser::stop);
         }
+        let gateway = arguments
+            .endpoint
+            .is_none()
+            .then(|| state::gateway_settings::active_target(&store))
+            .flatten();
         #[cfg(windows)]
         let transport = transport(
             arguments.endpoint.as_deref(),
+            gateway,
             arguments.database.as_deref(),
             &account,
             sign_in_title.clone(),
@@ -479,6 +493,7 @@ fn main() {
         #[cfg(not(windows))]
         let transport = transport(
             arguments.endpoint.as_deref(),
+            gateway,
             arguments.database.as_deref(),
             &account,
             &store,

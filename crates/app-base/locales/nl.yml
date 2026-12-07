@@ -35,6 +35,27 @@ notice:
 settings:
   search:
     no_results: Geen instellingen gevonden
+  gateway:
+    intro: "Sommige bedrijven laten alleen aanmelden toe vanaf hun eigen pc's. Met kopermail-gateway draait de aanmeldbrowser op een computer die het bedrijf vertrouwt, en deze app praat ermee over een versleutelde verbinding."
+    enabled: "Een kopermail-gateway gebruiken"
+    enabled_detail: "De Teams-aanmelding gebeurt op de gateway-computer, niet op deze"
+    address: "Adres van de gateway"
+    fingerprint: "Vingerafdruk"
+    fingerprint_detail: "Zoals de gateway hem toont, met de kopieerknop"
+    user: "Gebruikersnaam"
+    password: "Wachtwoord"
+    password_kept: "Leeg laten om het bewaarde wachtwoord te houden"
+    actions: "Verbinding"
+    restart_note: "Een wijziging werkt na een herstart"
+    test: "Verbinding testen"
+    save: "Opslaan"
+    test_ok: "De gateway heeft de aanmelding aanvaard"
+    saved: "Gateway-instellingen opgeslagen. Herstart de app om ze te gebruiken."
+    save_failed: "De gateway-instellingen konden niet worden opgeslagen"
+    no_password: "Nog geen wachtwoord voor deze gateway. Typ het eerst."
+    bad_address: "Het adres moet host:poort zijn, bijvoorbeeld 192.168.122.10:9443"
+    bad_fingerprint: "De vingerafdruk is niet geldig. Kopieer hem van de gateway."
+    bad_user: "De gebruikersnaam mag alleen kleine letters, cijfers, punt, streepje en underscore bevatten"
   nav:
     general: Algemeen
     notifications: Meldingen en activiteit
@@ -46,6 +67,7 @@ settings:
     devices: Apparaten
     agents: Agents
     mcp: MCP
+    gateway: Gateway
     help: Help
     about: Info
   help:
