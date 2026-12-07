@@ -133,7 +133,6 @@ impl GatewayView {
         }
         self.busy = true;
         let typed = self.password.read(cx).value().to_string();
-        let store = self.app.read(cx).store.clone();
         let password_field = self.password.clone();
         cx.spawn_in(window, async move |view, cx| {
             let result = crate::runtime::spawn(async move {
@@ -145,7 +144,7 @@ impl GatewayView {
                     {
                         return Err(tr("settings.gateway.no_password"));
                     }
-                    settings.save(&store)
+                    settings.save()
                 })
                 .await
             })
