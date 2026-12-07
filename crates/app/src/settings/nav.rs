@@ -19,7 +19,11 @@ pub const TEAMS_GROUP: [SettingsSection; 8] = [
     SettingsSection::CalendarAccounts,
     SettingsSection::Devices,
 ];
-pub const RUSTY_GROUP: [SettingsSection; 2] = [SettingsSection::Agents, SettingsSection::Mcp];
+pub const RUSTY_GROUP: [SettingsSection; 3] = [
+    SettingsSection::Agents,
+    SettingsSection::Mcp,
+    SettingsSection::Gateway,
+];
 const ITEM_MIN_HEIGHT: f32 = 32.;
 const ITEM_PADDING_Y: f32 = 6.;
 const ITEM_LINE_HEIGHT: f32 = 20.;
@@ -145,6 +149,11 @@ fn search_terms(section: SettingsSection) -> Vec<String> {
             tr("settings.mcp.meetings"),
             tr("settings.mcp.transcripts"),
         ],
+        SettingsSection::Gateway => vec![
+            "kopermail-gateway".to_owned(),
+            tr("settings.gateway.address"),
+            tr("settings.gateway.fingerprint"),
+        ],
         SettingsSection::Help => vec![
             tr("settings.help.create_bundle"),
             tr("settings.help.open_issue"),
@@ -185,6 +194,7 @@ pub fn label(section: SettingsSection) -> String {
         SettingsSection::Devices => tr("settings.nav.devices"),
         SettingsSection::Agents => tr("settings.nav.agents"),
         SettingsSection::Mcp => tr("settings.nav.mcp"),
+        SettingsSection::Gateway => tr("settings.nav.gateway"),
         SettingsSection::Help => tr("settings.nav.help"),
         SettingsSection::About => tr("settings.nav.about"),
     }
@@ -202,6 +212,7 @@ fn icon_name(section: SettingsSection) -> IconName {
         SettingsSection::Devices => IconName::Headphones,
         SettingsSection::Agents => IconName::Bot,
         SettingsSection::Mcp => IconName::Plug,
+        SettingsSection::Gateway => IconName::Globe,
         SettingsSection::Help => IconName::BookOpen,
         SettingsSection::About => IconName::Info,
     }
@@ -227,6 +238,7 @@ fn element_id(section: SettingsSection) -> &'static str {
         SettingsSection::Devices => "settings-nav-devices",
         SettingsSection::Agents => "settings-nav-agents",
         SettingsSection::Mcp => "settings-nav-mcp",
+        SettingsSection::Gateway => "settings-nav-gateway",
         SettingsSection::Help => "settings-nav-help",
         SettingsSection::About => "settings-nav-about",
     }

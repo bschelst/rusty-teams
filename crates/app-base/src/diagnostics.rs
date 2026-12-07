@@ -17,9 +17,19 @@ const SLOW_UI_HANDLER: std::time::Duration = std::time::Duration::from_millis(30
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-const OWN_CRATE_PREFIXES: [&str; 11] = [
-    "app", "app_base", "state", "calling", "chatsvc", "session", "webview", "mcp", "agents",
-    "teams", "browser",
+const OWN_CRATE_PREFIXES: [&str; 12] = [
+    "app",
+    "app_base",
+    "state",
+    "calling",
+    "chatsvc",
+    "session",
+    "webview",
+    "mcp",
+    "agents",
+    "teams",
+    "browser",
+    "gateway_client",
 ];
 
 const WEBRTC_KEPT_MARKERS: [&str; 7] = [

@@ -41,6 +41,7 @@ resvg = { version = "0.46", default-features = false, features = ["text"] }
 mcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+gateway-client.workspace = true
 session.workspace = true
 store.workspace = true
 teams-core.workspace = true

@@ -11,6 +11,7 @@ pub mod agents;
 #[cfg(target_os = "macos")]
 mod app_menu;
 pub mod call;
+mod gateway_browser;
 mod http_identity;
 mod i18n;
 mod inline_video;

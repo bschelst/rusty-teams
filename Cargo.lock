@@ -288,6 +288,7 @@ dependencies = [
  "chrono",
  "directories",
  "embed-resource",
+ "gateway-client",
  "gpui-kit",
  "gpui-pre-linux",
  "gpui-pre-reqwest-client",
@@ -401,6 +402,7 @@ dependencies = [
  "chrono",
  "encoding_rs",
  "futures-util",
+ "gateway-client",
  "gpui-kit",
  "graph",
  "image",
@@ -3194,6 +3196,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c31b6d751ae2c7f11320402d34e41349dd1016f8d5d45e48c4312bc8625af50c"
 dependencies = [
  "byteorder",
+]
+
+[[package]]
+name = "gateway-client"
+version = "0.10.1"
+dependencies = [
+ "futures-util",
+ "log",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]
@@ -9094,7 +9113,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
 dependencies = [
  "foldhash 0.2.0",
- "hashbrown 0.17.1",
+ "hashbrown 0.15.5",
 ]
 
 [[package]]

@@ -48,6 +48,27 @@ notice:
 settings:
   search:
     no_results: No settings found
+  gateway:
+    intro: "Some companies only accept a sign-in from their own PCs. With kopermail-gateway the sign-in browser runs on a computer the company trusts, and this app talks to it over an encrypted connection."
+    enabled: "Use a kopermail-gateway"
+    enabled_detail: "The Teams sign-in runs on the gateway computer, not on this one"
+    address: "Gateway address"
+    fingerprint: "Fingerprint"
+    fingerprint_detail: "As the gateway shows it, with its copy button"
+    user: "User name"
+    password: "Password"
+    password_kept: "Leave empty to keep the saved password"
+    actions: "Connection"
+    restart_note: "A change takes effect after a restart"
+    test: "Test connection"
+    save: "Save"
+    test_ok: "The gateway accepted the sign-in"
+    saved: "Gateway settings saved. Restart the app to use them."
+    save_failed: "The gateway settings could not be saved"
+    no_password: "No password for this gateway yet. Type it first."
+    bad_address: "The address must be host:port, for example 192.168.122.10:9443"
+    bad_fingerprint: "The fingerprint is not valid. Copy it from the gateway."
+    bad_user: "The user name may only have lower case letters, digits, dot, dash and underscore"
   nav:
     general: General
     notifications: Notifications and activity
@@ -59,6 +80,7 @@ settings:
     devices: Devices
     agents: Agents
     mcp: MCP
+    gateway: Gateway
     help: Help
     about: About
     agent_runs: "Agent runs"
