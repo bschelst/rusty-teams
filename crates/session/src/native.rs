@@ -53,6 +53,7 @@ impl NativeHttp {
             .timeout(timeout)
             .dns_resolver(std::sync::Arc::new(TimedResolver))
             .connector_layer(TimedConnectLayer)
+            .redirect(reqwest::redirect::Policy::custom(redirect_policy))
             .build()
             .ok()?;
         Some(NativeHttp {
@@ -175,7 +176,43 @@ impl NativeHttp {
         request: &Request,
         credential: Option<&(App, String)>,
     ) -> reqwest::Result<ApiResponse> {
-        let mut builder = self.client.request(method(request.method), &request.url);
+        let mut url = request.url.clone();
+        let mut see_other = false;
+        let mut hops = 0;
+        loop {
+            let response = self.send(request, &url, see_other, credential).await?;
+            let next = (hops < MAX_TRUSTED_HOPS)
+                .then(|| {
+                    let location = response
+                        .headers()
+                        .get("Location")
+                        .and_then(|value| value.to_str().ok());
+                    trusted_redirect(response.status().as_u16(), location, &url)
+                })
+                .flatten();
+            let Some(next) = next else {
+                return self.answer(request, response).await;
+            };
+            see_other |= response.status() == reqwest::StatusCode::SEE_OTHER;
+            url = next;
+            hops += 1;
+        }
+    }
+
+    /// One request to `url`. After a 303 it is a GET without body, as a browser does.
+    async fn send(
+        &self,
+        request: &Request,
+        url: &str,
+        see_other: bool,
+        credential: Option<&(App, String)>,
+    ) -> reqwest::Result<reqwest::Response> {
+        let verb = if see_other {
+            reqwest::Method::GET
+        } else {
+            method(request.method)
+        };
+        let mut builder = self.client.request(verb, url);
         let mut has_content_type = false;
         for (name, value) in &request.headers {
             has_content_type |= name.eq_ignore_ascii_case("content-type");
@@ -186,7 +223,9 @@ impl NativeHttp {
                 .bearer_auth(token)
                 .header("Origin", app.origins()[0]);
         }
-        if let Some(encoded) = &request.body_base64 {
+        if see_other {
+            // the redirect asks for a GET, the body stays behind
+        } else if let Some(encoded) = &request.body_base64 {
             builder = builder.body(STANDARD.decode(encoded).unwrap_or_default());
         } else if let Some(body) = &request.body {
             if !has_content_type {
@@ -197,7 +236,14 @@ impl NativeHttp {
             // Some Teams fronts answer a bodyless DELETE or POST with 411 Length Required.
             builder = builder.header(reqwest::header::CONTENT_LENGTH, 0);
         }
-        let response = builder.send().await?;
+        builder.send().await
+    }
+
+    async fn answer(
+        &self,
+        request: &Request,
+        response: reqwest::Response,
+    ) -> reqwest::Result<ApiResponse> {
         let status = response.status().as_u16();
         let retry_after = response
             .headers()
@@ -260,6 +306,43 @@ impl NativeHttp {
 
 const TEAMS_BEARER_PATHS: [&str; 2] = ["/api/", "/registrar/"];
 
+/// Redirects to another trusted microsoft host this module follows itself, with the token.
+const MAX_TRUSTED_HOPS: u8 = 3;
+
+/// reqwest drops the Authorization header on a redirect to another host. Presence sends
+/// a account to its region that way (presence.teams.microsoft.com to
+/// noam.presence.teams.microsoft.com), without the token that gives 401. So such a hop
+/// stops here and `exchange` sends it again. Other redirects (a picture to a cdn) reqwest
+/// follows as before, without the token.
+fn redirect_policy(attempt: reqwest::redirect::Attempt) -> reqwest::redirect::Action {
+    if attempt.previous().len() >= 10 {
+        return attempt.error("too many redirects");
+    }
+    let from = attempt.previous().last().and_then(|url| url.host_str());
+    let other_host = from != attempt.url().host_str();
+    if other_host && crate::trusted_url::may_carry_credentials(attempt.url().as_str()) {
+        attempt.stop()
+    } else {
+        attempt.follow()
+    }
+}
+
+/// The next url when a answer with `status` and `location` redirects to another trusted
+/// microsoft host.
+fn trusted_redirect(status: u16, location: Option<&str>, current: &str) -> Option<String> {
+    if !(300..400).contains(&status) {
+        return None;
+    }
+    let base = url::Url::parse(current).ok()?;
+    let next = base.join(location?).ok()?;
+    if next.host_str() == base.host_str()
+        || !crate::trusted_url::may_carry_credentials(next.as_str())
+    {
+        return None;
+    }
+    Some(next.into())
+}
+
 /// Both rustls providers end up compiled in through dependencies, and then rustls refuses to pick one on its own.
 pub fn ensure_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
@@ -317,6 +400,42 @@ fn usable_until(token: &str, margin: Duration) -> Option<Instant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redirect_to_the_presence_region_is_followed_with_the_token() {
+        let from = "https://presence.teams.microsoft.com/v1/presence/getpresence/";
+        assert_eq!(
+            trusted_redirect(
+                301,
+                Some(
+                    "https://noam.presence.teams.microsoft.com/v1/presence/getpresence/?redirect=1"
+                ),
+                from
+            )
+            .as_deref(),
+            Some("https://noam.presence.teams.microsoft.com/v1/presence/getpresence/?redirect=1")
+        );
+        // same host: reqwest follows it and keeps the header itself
+        assert_eq!(trusted_redirect(302, Some("/v1/other"), from), None);
+        // a other host never gets the token
+        assert_eq!(
+            trusted_redirect(302, Some("https://evil.example/x"), from),
+            None
+        );
+        assert_eq!(
+            trusted_redirect(307, Some("http://noam.presence.teams.microsoft.com/"), from),
+            None
+        );
+        assert_eq!(
+            trusted_redirect(
+                200,
+                Some("https://noam.presence.teams.microsoft.com/"),
+                from
+            ),
+            None
+        );
+        assert_eq!(trusted_redirect(301, None, from), None);
+    }
 
     fn token_expiring_at(exp: u64) -> String {
         format!(

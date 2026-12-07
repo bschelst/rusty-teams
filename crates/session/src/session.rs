@@ -259,6 +259,11 @@ impl Session {
             let unauthorized_first_try =
                 attempt == 0 && answers.iter().any(|answer| answer.status == 401);
             if unauthorized_first_try {
+                log::info!(
+                    "session: 401 from {} ({}), reloading the tabs",
+                    unauthorized_places(&batch, &answers),
+                    if path == Path::Page { "page" } else { "native" }
+                );
                 // A CAE-revoked token stays unexpired in the app cache, so only a refresh-token grant replaces it.
                 forced.arm();
                 if let Some(trace) = trace {
@@ -616,6 +621,27 @@ impl Session {
             let _ = self.transport.wake(app).await;
         }
     }
+}
+
+/// Host and first two path parts of the requests that got a 401, for the log. Not the
+/// rest: ids of chats and people stay out of the diagnostics.
+fn unauthorized_places(batch: &[&Request], answers: &[ApiResponse]) -> String {
+    let mut places: Vec<String> = batch
+        .iter()
+        .zip(answers)
+        .filter(|(_, answer)| answer.status == 401)
+        .map(|(request, _)| {
+            let rest = request
+                .url
+                .split_once("://")
+                .map_or(request.url.as_str(), |(_, rest)| rest);
+            let rest = rest.split(['?', '#']).next().unwrap_or_default();
+            rest.split('/').take(3).collect::<Vec<_>>().join("/")
+        })
+        .collect();
+    places.sort();
+    places.dedup();
+    places.join(", ")
 }
 
 /// Which way an attempt went out: from Rust or through the app page.
