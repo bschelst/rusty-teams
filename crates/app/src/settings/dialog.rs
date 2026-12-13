@@ -8,9 +8,9 @@ use gpui_kit::*;
 
 use super::caldav_form::{CalDavForm, IcsForm};
 use super::devices::DevicesView;
+use super::gateway::GatewayView;
 use super::google_client_form::GoogleClientForm;
 use super::help::HelpView;
-use super::gateway::GatewayView;
 use super::mcp::McpView;
 use super::nav::{NavLayout, NavSearch, first_match, label, matches, render_nav};
 use super::rows::ROW_INSET;

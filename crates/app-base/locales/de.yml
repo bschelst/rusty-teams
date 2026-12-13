@@ -39,6 +39,27 @@ notice:
 settings:
   search:
     no_results: Keine Einstellungen gefunden
+  gateway:
+    intro: "Manche Firmen erlauben die Anmeldung nur von ihren eigenen PCs. Mit kopermail-gateway läuft der Anmeldebrowser auf einem Computer, dem die Firma vertraut, und diese App spricht über eine verschlüsselte Verbindung mit ihm."
+    enabled: "kopermail-gateway verwenden"
+    enabled_detail: "Die Teams-Anmeldung läuft auf dem Gateway-Computer, nicht auf diesem"
+    address: "Gateway-Adresse"
+    fingerprint: "Fingerabdruck"
+    fingerprint_detail: "So wie das Gateway ihn zeigt, mit seiner Kopiertaste"
+    user: "Benutzername"
+    password: "Passwort"
+    password_kept: "Leer lassen, um das gespeicherte Passwort zu behalten"
+    actions: "Verbindung"
+    restart_note: "Eine Änderung gilt nach einem Neustart"
+    test: "Verbindung testen"
+    save: "Speichern"
+    test_ok: "Das Gateway hat die Anmeldung angenommen"
+    saved: "Gateway-Einstellungen gespeichert. Starte die App neu, um sie zu verwenden."
+    save_failed: "Die Gateway-Einstellungen konnten nicht gespeichert werden"
+    no_password: "Für dieses Gateway gibt es noch kein Passwort. Gib es zuerst ein."
+    bad_address: "Die Adresse muss host:port sein, zum Beispiel 192.168.122.10:9443"
+    bad_fingerprint: "Der Fingerabdruck ist ungültig. Kopiere ihn vom Gateway."
+    bad_user: "Der Benutzername darf nur Kleinbuchstaben, Ziffern, Punkt, Bindestrich und Unterstrich enthalten"
   nav:
     general: Allgemein
     notifications: Benachrichtigungen und Aktivität
@@ -50,6 +71,7 @@ settings:
     devices: Geräte
     agents: Agents
     mcp: MCP
+    gateway: Gateway
     help: Hilfe
     about: Info
   devices:
@@ -729,6 +751,10 @@ auth:
     reconnecting: Verbindung wird wiederhergestellt...
     offline: "Beim Verbinden mit Teams ist etwas schiefgelaufen. Stelle die Verbindung wieder her, um weiterzuschreiben."
     sign_in: Anmeldung nötig. Melde dich in dem geöffneten Browserfenster bei Teams an.
+    sign_in_phone: Anmeldung nötig. Melde dich in der kopermail-gateway App bei Teams an.
+    sign_in_phone_working: Anmeldung wird auf dem Gateway vorbereitet…
+    sign_in_phone_asked: Anmeldung auf dem Gateway angefragt. Öffne die Microsoft-Benachrichtigung der kopermail-gateway App und melde dich an.
+    sign_in_phone_failed: Das Gateway wurde nicht erreicht. Prüfe, ob die kopermail-gateway App läuft, und tippe erneut auf Anmelden.
     back_to_org: "Zurück zu %{name}"
     personal_account_unsupported: Persönliche Microsoft-Konten werden noch nicht unterstützt. Melde dich mit einem Arbeits- oder Schulkonto an. Die App prüft etwa einmal pro Minute erneut.
     live_unavailable: Live-Updates nicht verfügbar

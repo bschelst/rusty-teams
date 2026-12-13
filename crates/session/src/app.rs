@@ -92,8 +92,10 @@ impl std::fmt::Display for App {
     }
 }
 
-const LOGIN_ORIGINS: [&str; 2] = [
+// login.microsoft.com is the passkey (fido) bridge of the sign-in
+const LOGIN_ORIGINS: [&str; 3] = [
     "https://login.microsoftonline.com",
+    "https://login.microsoft.com",
     "https://login.live.com",
 ];
 
@@ -207,6 +209,10 @@ mod tests {
     fn a_lookalike_host_is_not_the_login_page() {
         assert!(is_login_url("https://login.live.com/oauth"));
         assert!(!is_login_url("https://login.live.com.evil.example/"));
+        assert!(is_login_url(
+            "https://login.microsoft.com/common/bridge/fido?iiv=1"
+        ));
+        assert!(!is_login_url("https://login.microsoft.com.evil.example/"));
     }
 
     #[test]

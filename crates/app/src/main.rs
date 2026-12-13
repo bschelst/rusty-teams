@@ -9,8 +9,8 @@ mod agent_direct;
 pub mod agents;
 #[cfg(target_os = "macos")]
 mod app_menu;
-mod gateway_browser;
 pub mod call;
+mod gateway_browser;
 mod i18n;
 mod inline_video;
 #[cfg(test)]

@@ -1188,6 +1188,29 @@ impl AppShell {
     }
 }
 
+/// How long the banner is redrawn after the sign in button, the phone steps take about 30s.
+const PHONE_SIGN_IN_REDRAWS: u32 = 60;
+const PHONE_SIGN_IN_REDRAW_GAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The phone sign-in runs on the tokio side and can not wake the window. Redraw the
+/// banner a while so its text follows the steps, and stop once it left Working
+fn redraw_while_phone_signs_in(cx: &mut Context<AppShell>) {
+    use state::connection_banner::{PhoneSignIn, phone_sign_in};
+    cx.notify();
+    cx.spawn(async move |this, cx| {
+        for _ in 0..PHONE_SIGN_IN_REDRAWS {
+            cx.background_executor()
+                .timer(PHONE_SIGN_IN_REDRAW_GAP)
+                .await;
+            let working = phone_sign_in() == PhoneSignIn::Working;
+            if this.update(cx, |_, cx| cx.notify()).is_err() || !working {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open_dialogs = [
@@ -1251,7 +1274,7 @@ impl Render for AppShell {
                 render_connection_banner(
                     banner,
                     cx.listener(|this, _, _, cx| {
-                        this.state.update(cx, |state, _| {
+                        let signing_in = this.state.update(cx, |state, _| {
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             {
                                 let signing_in = matches!(
@@ -1261,14 +1284,24 @@ impl Render for AppShell {
                                 ) || matches!(
                                     state.browser_sign_in,
                                     crate::browser_sign_in::BrowserSignInState::AwaitingSignIn
-                                );
+                                ) || (state::connection_banner::sign_in_on_phone(
+                                ) && matches!(
+                                    state.connection,
+                                    crate::backend::ConnectionState::NoAppTab
+                                        | crate::backend::ConnectionState::NoBrowser
+                                        | crate::backend::ConnectionState::Failed(_)
+                                ));
                                 if signing_in {
                                     crate::linux_browser::request_login_window(true);
-                                    return;
+                                    return true;
                                 }
                             }
                             state.retry_live();
-                        })
+                            false
+                        });
+                        if signing_in {
+                            redraw_while_phone_signs_in(cx);
+                        }
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.state.update(cx, |state, cx| state.leave_guest_org(cx))

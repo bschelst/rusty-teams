@@ -137,6 +137,10 @@ pub fn note_backend_event(event: &BackendEvent) {
 /// `force` is the banner action: it may open the window again after the user closed it.
 /// An automatic request opens it once and does not reopen a closed window.
 pub fn request_login_window(force: bool) {
+    // with the gateway the sign-in is on the phone, there is no window here
+    if crate::gateway_browser::request_sign_in(force) {
+        return;
+    }
     let Some(browser) = LINUX_BROWSER.get().cloned() else {
         return;
     };
@@ -566,6 +570,11 @@ pub fn start(store: Arc<store::Store>, context: TeamsContext) -> Arc<dyn session
                 }
                 browser::BrowserEvent::Died => {
                     log::info!("Chrome process closed, watchdog will restart headless if needed");
+                    // the sign-in window is gone with it, else the next sign-in never
+                    // opens a window again and waits for one that is not there
+                    if login_launch() == LoginLaunch::Shown {
+                        LOGIN_LAUNCH.store(LoginLaunch::Idle as u8, Ordering::SeqCst);
+                    }
                 }
                 browser::BrowserEvent::Started | browser::BrowserEvent::Restarted => {
                     if supervisor_browser.port_taken().await {

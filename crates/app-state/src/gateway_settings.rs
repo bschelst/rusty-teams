@@ -206,15 +206,27 @@ mod tests {
         let store = store::Store::open_in_memory().unwrap();
         // a earlier build kept it in the store: still read
         store.set_meta(META_ADDRESS, "old:9443").unwrap();
-        assert_eq!(GatewaySettings::load_from(Some(&path), &store).address, "old:9443");
+        assert_eq!(
+            GatewaySettings::load_from(Some(&path), &store).address,
+            "old:9443"
+        );
         let mut settings = good();
         settings.address = " vm:9443 ".into();
         settings.save_to(&path).unwrap();
         let fresh = store::Store::open_in_memory().unwrap();
         let loaded = GatewaySettings::load_from(Some(&path), &fresh);
         assert_eq!(loaded.address, "vm:9443");
-        assert_eq!(loaded, GatewaySettings { address: "vm:9443".into(), ..good() });
-        assert_eq!(GatewaySettings::load_from(Some(&path), &store).address, "vm:9443");
+        assert_eq!(
+            loaded,
+            GatewaySettings {
+                address: "vm:9443".into(),
+                ..good()
+            }
+        );
+        assert_eq!(
+            GatewaySettings::load_from(Some(&path), &store).address,
+            "vm:9443"
+        );
     }
 
     #[test]

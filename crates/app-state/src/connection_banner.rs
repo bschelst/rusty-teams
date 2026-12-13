@@ -68,6 +68,66 @@ pub fn banner_kind(
     }
 }
 
+/// The sign-in browser runs on a phone gateway: the sign-in is on the phone, not in a window here.
+static SIGN_IN_ON_PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_sign_in_on_phone(on_phone: bool) {
+    SIGN_IN_ON_PHONE.store(on_phone, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn sign_in_on_phone() -> bool {
+    SIGN_IN_ON_PHONE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where the sign in button is with the phone, so a click shows something here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PhoneSignIn {
+    Idle = 0,
+    Working = 1,
+    Asked = 2,
+    Failed = 3,
+}
+
+static PHONE_SIGN_IN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_phone_sign_in(step: PhoneSignIn) {
+    PHONE_SIGN_IN.store(step as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn phone_sign_in() -> PhoneSignIn {
+    match PHONE_SIGN_IN.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => PhoneSignIn::Working,
+        2 => PhoneSignIn::Asked,
+        3 => PhoneSignIn::Failed,
+        _ => PhoneSignIn::Idle,
+    }
+}
+
+fn sign_in_key() -> &'static str {
+    sign_in_key_for(
+        SIGN_IN_ON_PHONE.load(std::sync::atomic::Ordering::Relaxed),
+        phone_sign_in(),
+    )
+}
+
+fn sign_in_key_for(on_phone: bool, step: PhoneSignIn) -> &'static str {
+    if !on_phone {
+        return "auth.banner.sign_in";
+    }
+    match step {
+        PhoneSignIn::Idle => "auth.banner.sign_in_phone",
+        PhoneSignIn::Working => "auth.banner.sign_in_phone_working",
+        PhoneSignIn::Asked => "auth.banner.sign_in_phone_asked",
+        PhoneSignIn::Failed => "auth.banner.sign_in_phone_failed",
+    }
+}
+
+fn offline_action(on_phone: bool) -> Option<String> {
+    (on_phone && cfg!(any(target_os = "linux", target_os = "macos")))
+        .then(|| app_base::ui_locale::tr("common.retry"))
+}
+
 pub fn banner_text(kind: BannerKind, last_sync: Option<DateTime<Utc>>) -> BannerText {
     let text = |key: &str| BannerText {
         text: app_base::ui_locale::tr(key),
@@ -91,19 +151,22 @@ pub fn banner_text(kind: BannerKind, last_sync: Option<DateTime<Utc>>) -> Banner
                         .to_string(),
                 )
             }),
+            // the phone page lost teams, the button heals it like sign in does
+            action: offline_action(sign_in_on_phone()),
             ..text("auth.banner.offline")
         },
         BannerKind::SignIn | BannerKind::UnsupportedAccount => {
             let key = match kind {
-                BannerKind::SignIn => "auth.banner.sign_in",
+                BannerKind::SignIn => sign_in_key(),
                 _ => "auth.banner.personal_account_unsupported",
             };
             #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(unused_mut))]
             let mut banner = text(key);
             // Windows signs in through the embedded view. The managed window exists
             // only on Linux and macOS, so other platforms get no button.
+            // no button while the phone is being set up, a second click did nothing more
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            {
+            if phone_sign_in() != PhoneSignIn::Working {
                 banner.action = Some(app_base::ui_locale::tr("auth.sign_in"));
             }
             banner
@@ -195,6 +258,10 @@ impl AppState {
         } else {
             banner_kind(&self.connection, self.live, &self.browser_sign_in)
         };
+        // signed in again: the next timeout starts with the plain text
+        if wanted != Some(BannerKind::SignIn) {
+            set_phone_sign_in(PhoneSignIn::Idle);
+        }
         let before = self.connection_banner.visible();
         let recheck = self.connection_banner.update(wanted, Instant::now());
         if let Some(wait) = recheck {
@@ -237,8 +304,8 @@ mod tests {
     use chrono::Utc;
 
     use super::{
-        BannerKind, BannerTiming, CONNECTING_SHOW_AFTER, MIN_VISIBLE, SHOW_AFTER, back_to_home,
-        banner_kind, banner_text, leave_label,
+        BannerKind, BannerTiming, CONNECTING_SHOW_AFTER, MIN_VISIBLE, PhoneSignIn, SHOW_AFTER,
+        back_to_home, banner_kind, banner_text, leave_label, offline_action, sign_in_key_for,
     };
 
     use crate::backend::{ConnectionState, LiveState};
@@ -265,6 +332,44 @@ mod tests {
         assert!(leave_label(BannerKind::SignIn, &orgs).is_none());
         assert!(back_to_home(&orgs).is_none());
     }
+    #[test]
+    fn the_offline_banner_has_a_button_only_with_the_phone() {
+        assert!(offline_action(false).is_none());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(offline_action(true).is_some());
+    }
+
+    #[test]
+    fn the_phone_sign_in_text_follows_the_button_steps() {
+        assert_eq!(
+            sign_in_key_for(false, PhoneSignIn::Working),
+            "auth.banner.sign_in"
+        );
+        assert_eq!(
+            sign_in_key_for(true, PhoneSignIn::Idle),
+            "auth.banner.sign_in_phone"
+        );
+        assert_eq!(
+            sign_in_key_for(true, PhoneSignIn::Working),
+            "auth.banner.sign_in_phone_working"
+        );
+        assert_eq!(
+            sign_in_key_for(true, PhoneSignIn::Asked),
+            "auth.banner.sign_in_phone_asked"
+        );
+        assert_eq!(
+            sign_in_key_for(true, PhoneSignIn::Failed),
+            "auth.banner.sign_in_phone_failed"
+        );
+        for key in [
+            "auth.banner.sign_in_phone_working",
+            "auth.banner.sign_in_phone_asked",
+            "auth.banner.sign_in_phone_failed",
+        ] {
+            assert_ne!(app_base::ui_locale::tr(key), key, "{key} has no text");
+        }
+    }
+
     #[test]
     fn a_short_bad_state_never_shows() {
         let mut timing = BannerTiming::default();
