@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chatsvc::{PresenceUpdate, Realtime, RealtimeConfig, RealtimeEvent, StatusKind, TypingEvent};
 use chrono::{DateTime, Utc};
 use gpui_kit::*;
+use store::account::Account;
 use store::{ChatRecord, Sidebar, Store};
 use teams_core::{
     Activity, Availability, ChatApp, ChatSection, ChatSectionSettings, CoreEvent, ImageRef,
@@ -13,6 +13,7 @@ use teams_core::{
 };
 
 use crate::backend::{BackendEvent, ConnectionState, Engine, LiveState};
+use crate::browser_control::BrowserControl;
 use crate::browser_sign_in::BrowserSignInState;
 use crate::call::{ActiveCall, CallLauncher, CallMedia, MissedCall, Rings};
 use crate::card_state::{CardState, TaskDialogState};
@@ -142,6 +143,16 @@ impl Mode {
 }
 
 pub struct AppState {
+    /// The account whose session this state shows: its folders, browser and keyring entries.
+    pub account: Account,
+    /// The session's managed sign-in browser on Linux and macOS.
+    pub browser: Option<Arc<dyn BrowserControl>>,
+    /// The session's WebView2 sign-in host, which also hosts task module dialogs.
+    #[cfg(windows)]
+    pub task_dialog_host: Option<Arc<webview::WebViewTransport>>,
+    /// One relaunch per session: the sync and realtime loops can both ask for one before
+    /// `cx.quit()` runs, and two children would race for the same WebView2 profile.
+    relaunching: bool,
     pub store: Arc<Store>,
     pub engine: Option<Arc<Engine>>,
     /// Personal Teams Free page-fetch session (ADR 0031); set once personal sync connects.
@@ -163,6 +174,7 @@ pub struct AppState {
     pub(crate) outbox_resending: bool,
     pub connection: ConnectionState,
     pub browser_sign_in: BrowserSignInState,
+    pub sign_in_host: Option<String>,
     pub live: LiveState,
     pub last_sync: Option<DateTime<Utc>>,
     pub mode: Mode,
@@ -170,6 +182,7 @@ pub struct AppState {
     pub collapsed: HashSet<String>,
     pub expanded_lists: HashSet<String>,
     pub start_on_channels: bool,
+    pub chat_list_width: crate::chat_list_width::ChatListWidth,
     /// The account's organizations and the one this window shows.
     pub orgs: app_base::orgs::Orgs,
     /// Chats with new messages per org that is not open, for the account menu badge.
@@ -347,6 +360,7 @@ impl AppState {
     pub fn new(store: Arc<Store>, mode: Mode) -> Self {
         let sidebar = store.sidebar().unwrap_or_default();
         let speed_dial = crate::call::speed_dial::load(&store);
+        let chat_list_width = crate::chat_list_width::ChatListWidth::load(&store);
         let notifications_paused_until = crate::notify::pause::load(&store);
         let chat_settings = teams_core::stored_chat_settings(&store);
         let markdown_mode = crate::chat_settings_actions::stored_markdown_mode(&store);
@@ -355,6 +369,11 @@ impl AppState {
         let calendar_prefs = crate::call::calendar_prefs::load_calendar_prefs(&store);
         let regional_prefs = crate::regional_format::load_regional_prefs(&store);
         let mut state = AppState {
+            account: Account::default(),
+            browser: None,
+            #[cfg(windows)]
+            task_dialog_host: None,
+            relaunching: false,
             store,
             engine: None,
             personal_session: None,
@@ -374,7 +393,8 @@ impl AppState {
             } else {
                 ConnectionState::Connecting
             },
-            browser_sign_in: crate::browser_sign_in::current(),
+            browser_sign_in: BrowserSignInState::Idle,
+            sign_in_host: None,
             live: LiveState::Off,
             last_sync: None,
             mode,
@@ -382,6 +402,7 @@ impl AppState {
             collapsed: HashSet::new(),
             expanded_lists: HashSet::new(),
             start_on_channels: false,
+            chat_list_width,
             orgs: app_base::orgs::Orgs::default(),
             org_unread: HashMap::new(),
             org_sign_in: HashSet::new(),
@@ -878,6 +899,57 @@ impl AppState {
     }
 
     pub fn request_images(&mut self, images: Vec<ImageRef>, cx: &mut Context<Self>) {
+        self.request_images_by(images, data::fetch_image, cx);
+    }
+
+    /// Whether public card pictures come from the engine: only with an image folder, as the view draws
+    /// them from a file. Otherwise, and once a download failed, the view loads them itself.
+    pub fn loads_public_images(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.has_image_dir())
+    }
+
+    /// Fetches the pictures of a card outside a message row (a task dialog): the account's ones and,
+    /// see [`Self::request_public_card_images`], the public ones.
+    pub fn request_card_images(
+        &mut self,
+        cards: &[teams_core::AdaptiveCard],
+        cx: &mut Context<Self>,
+    ) {
+        let account: Vec<ImageRef> = data::account_card_images(cards)
+            .filter(|image| self.directory.image(&image.url).is_none())
+            .collect();
+        if !account.is_empty() {
+            self.request_images(account, cx);
+        }
+        self.request_public_card_images(cards, cx);
+    }
+
+    /// Public pictures (a card's hero image) that are not in yet: fetched without the account's token,
+    /// so the row knows their size and is measured again once they are in.
+    pub fn request_public_card_images(
+        &mut self,
+        cards: &[teams_core::AdaptiveCard],
+        cx: &mut Context<Self>,
+    ) {
+        if !self.loads_public_images() {
+            return;
+        }
+        let missing: Vec<ImageRef> = data::public_card_images(cards)
+            .filter(|image| self.directory.image(&image.url).is_none())
+            .collect();
+        if !missing.is_empty() {
+            self.request_images_by(missing, data::fetch_public_image, cx);
+        }
+    }
+
+    fn request_images_by(
+        &mut self,
+        images: Vec<ImageRef>,
+        fetch: fn(&Arc<Engine>, ImageRef) -> data::Done,
+        cx: &mut Context<Self>,
+    ) {
         let Some(engine) = self.engine.clone() else {
             if self.mode.demo {
                 self.request_demo_emoticons(images, cx);
@@ -899,7 +971,7 @@ impl AppState {
                 }
                 None => {
                     let started = Instant::now();
-                    let done = data::fetch_image(&engine, image.clone());
+                    let done = fetch(&engine, image.clone());
                     cx.spawn(async move |this, cx| {
                         let failure = match done.await {
                             Ok(Ok(())) => None,
@@ -924,6 +996,8 @@ impl AppState {
                             log::warn!("image from {host} not loaded: {failure}");
                             this.update(cx, |state, cx| {
                                 state.directory.mark_image_failed(&image.url);
+                                // A failed public picture now loads in the view in another box: measure again.
+                                cx.emit(AppEvent::Images(vec![image.url.clone()]));
                                 state.changed(cx);
                             })
                             .ok();
@@ -1620,7 +1694,7 @@ impl AppState {
                 self.connection = connection;
                 if self.connection == ConnectionState::Online {
                     // The account that signed in works: the next refusal may retry SSO off again.
-                    app_base::account_context::clear_os_sso_refused();
+                    app_base::account_context::clear_os_sso_refused(&self.account);
                 }
                 // Kept until the org list can name the org.
                 if self.connection == ConnectionState::Online
@@ -1635,7 +1709,6 @@ impl AppState {
                 cx.emit(AppEvent::Status);
             }
             BackendEvent::BrowserSignIn(sign_in) => {
-                crate::browser_sign_in::set(sign_in.clone());
                 if sign_in != self.browser_sign_in {
                     app_base::diagnostics::record(format!("browser_sign_in: {sign_in:?}"));
                 }
@@ -1644,12 +1717,23 @@ impl AppState {
                 cx.emit(AppEvent::Status);
                 cx.notify();
             }
+            BackendEvent::SignInHost(host) => {
+                if host != self.sign_in_host {
+                    self.sign_in_host = host;
+                    cx.emit(AppEvent::Status);
+                    cx.notify();
+                }
+            }
             BackendEvent::LiveRetry(retry) => self.live_retry = Some(retry),
             BackendEvent::Calls(launcher) => {
                 launcher.set_default_camera(self.call_camera.clone());
                 launcher.set_default_mic(self.call_mic);
                 self.call_launcher = Some(launcher);
                 self.load_own_time_zone(cx);
+                // A conversation reopened at start asked before calls were ready.
+                if let Some(selection) = self.selection.clone() {
+                    self.refresh_live_meeting(selection.conversation_id(), cx);
+                }
             }
             BackendEvent::Calendar(events) => {
                 self.apply_calendar(events, cx);
@@ -1714,6 +1798,10 @@ impl AppState {
                 }
                 if !keys.is_empty() {
                     cx.emit(AppEvent::Images(keys));
+                    // The shell draws an open task dialog and does not listen to image events.
+                    if self.task_dialog.is_some() {
+                        cx.emit(AppEvent::TaskDialog);
+                    }
                 }
             }
             BackendEvent::Core(CoreEvent::PresenceChanged) => {
@@ -1793,13 +1881,13 @@ impl AppState {
                 app_base::diagnostics::record(
                     "connection: switching to the personal Teams Free path",
                 );
-                relaunch_into_personal(cx);
+                self.relaunch_once(cx, "personal path");
             }
             BackendEvent::RetryWithoutOsSso => {
                 app_base::diagnostics::record(
                     "connection: consumer token refused, retrying without OS single sign-on",
                 );
-                relaunch_once(cx, "os sso refused");
+                self.relaunch_once(cx, "os sso refused");
             }
             BackendEvent::PersonalSession(session) => {
                 self.personal_session = Some(session.clone());
@@ -1846,56 +1934,53 @@ impl AppState {
     ) {
         match realm {
             session::RealmKind::Personal => {
-                app_base::account_context::adopt_personal(email.to_owned());
+                app_base::account_context::adopt_personal(&self.account, email.to_owned());
             }
             session::RealmKind::Work | session::RealmKind::Unknown => {
-                app_base::account_context::adopt_work(email.to_owned());
+                app_base::account_context::adopt_work(&self.account, email.to_owned());
             }
         }
-        relaunch_process(cx, "cold start email");
+        self.relaunch_process(cx, "cold start email");
     }
 }
 
-/// One relaunch per process: the sync and realtime loops can both ask for one before
-/// `cx.quit()` runs, and two children would race for the same WebView2 profile.
-static ACCOUNT_RELAUNCH: AtomicBool = AtomicBool::new(false);
-
-fn relaunch_once(cx: &mut Context<AppState>, reason: &'static str) {
-    if ACCOUNT_RELAUNCH.swap(true, Ordering::SeqCst) {
-        return;
+impl AppState {
+    fn relaunch_once(&mut self, cx: &mut Context<Self>, reason: &'static str) {
+        if std::mem::replace(&mut self.relaunching, true) {
+            return;
+        }
+        self.relaunch_process(cx, reason);
     }
-    relaunch_process(cx, reason);
-}
 
-fn relaunch_into_personal(cx: &mut Context<AppState>) {
-    relaunch_once(cx, "personal path");
-}
+    /// «Switch account» (banner/settings action): clears the persisted context and relaunches
+    /// onto the email prompt (ADR 0031), the same cold start a fresh install gets.
+    pub fn switch_account(&mut self, cx: &mut Context<Self>) {
+        app_base::diagnostics::record("connection: switching account, back to the email prompt");
+        app_base::account_context::clear_and_skip_profile_detection(&self.account);
+        self.relaunch_process(cx, "switch account");
+    }
 
-/// «Switch account» (banner/settings action): clears the persisted context and relaunches onto
-/// the email prompt (ADR 0031), the same cold start a fresh install gets.
-pub fn switch_account(cx: &mut Context<AppState>) {
-    app_base::diagnostics::record("connection: switching account, back to the email prompt");
-    app_base::account_context::clear_and_skip_profile_detection();
-    relaunch_process(cx, "switch account");
-}
-
-/// Stops the managed browser, then re-execs this binary. The next process reads whatever
-/// [`app_base::account_context::AccountContext`] is on disk now (already updated by the caller
-/// before this runs). Argv keeps only the account flag instead of threading the target context through it.
-fn relaunch_process(cx: &mut Context<AppState>, reason: &'static str) {
-    let Ok(executable) = std::env::current_exe() else {
-        return;
-    };
-    crate::browser_control::stop_browser();
-    let mut command = std::process::Command::new(executable);
-    command.args(store::account::arguments()).env(
-        app_base::updater::RELAUNCH_ENV,
-        std::process::id().to_string(),
-    );
-    match command.spawn() {
-        Ok(_) => cx.quit(),
-        Err(error) => {
-            app_base::diagnostics::record(format!("could not relaunch for {reason}: {error}"))
+    /// Stops the managed browser, then re-execs this binary. The next process reads whatever
+    /// [`app_base::account_context::AccountContext`] is on disk now (already updated by the
+    /// caller before this runs). Argv keeps only the account flag instead of threading the
+    /// target context through it.
+    fn relaunch_process(&self, cx: &mut Context<Self>, reason: &'static str) {
+        let Ok(executable) = std::env::current_exe() else {
+            return;
+        };
+        if let Some(browser) = &self.browser {
+            browser.stop();
+        }
+        let mut command = std::process::Command::new(executable);
+        command.args(store::account::process().arguments()).env(
+            app_base::updater::RELAUNCH_ENV,
+            std::process::id().to_string(),
+        );
+        match command.spawn() {
+            Ok(_) => cx.quit(),
+            Err(error) => {
+                app_base::diagnostics::record(format!("could not relaunch for {reason}: {error}"))
+            }
         }
     }
 }

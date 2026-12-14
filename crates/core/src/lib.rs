@@ -109,9 +109,9 @@ pub use card_date::{format_card_dates, format_card_dates_in};
 pub use card_inputs::{
     CardInput, CardInputKind, ChoiceInput, ChoiceQuery, ChoiceStyle, DATE_PLACEHOLDER,
     InlineAction, InputChoice, InputError, MomentInput, NumberInput, RatingColor, RatingDisplay,
-    RatingInput, RatingSize, RatingStyle, SEARCH_INVOKE_NAME, TIME_PLACEHOLDER, TextInput,
-    TextStyle, ToggleInput, collect_input_values, format_date, format_time, merge_input_data,
-    parse_search_results, search_request_value,
+    RatingInput, RatingSize, RatingStyle, SEARCH_INVOKE_NAME, TextInput, TextStyle, ToggleInput,
+    collect_input_values, format_date, format_time, merge_input_data, parse_search_results,
+    search_request_value,
 };
 pub use card_layout::{ContainerLayout, HorizontalAlignment};
 pub use card_table::{CardTable, TableCell, TableColumn, TableRow};
@@ -170,7 +170,7 @@ pub use graph::{
     CloudFile, DriveEntry, DriveFolder, FileReference, HostedImage, KeptAttachment, MentionTarget,
     MessageExtras, QuickSite, Recipient, SharedFile, UploadedFile,
 };
-pub use images::{StoredImage, data_url_image};
+pub use images::{StoredImage, data_url_image, is_account_image_url};
 pub use jumbo::{JumboEmoji, MAX_JUMBO_EMOJI, jumbo_emoji};
 pub use links::{LinkPreview, first_public_link, is_public_link, link_preview, public_links};
 pub use mapping::{chat_record, message_record};

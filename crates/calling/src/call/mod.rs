@@ -354,6 +354,29 @@ fn advance(state: &mut CallState, signal: CallSignal, control: &CallControl) -> 
     true
 }
 
+const LOCAL_PUBLISH_STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Ends the call for the app first, so its window closes at once, then switches publishing off
+/// (`publish_off`) before the engine leaves the call on the server. A slow publish-off is cut off
+/// after a second, so the leave is not held up and the next call is not blocked.
+pub(super) async fn leave_then(
+    state: &mut CallState,
+    control: &CallControl,
+    timeline: &Timeline,
+    publish_off: impl std::future::Future<Output = ()>,
+) {
+    advance(state, CallSignal::LocalLeave, control);
+    if tokio::time::timeout(LOCAL_PUBLISH_STOP_TIMEOUT, publish_off)
+        .await
+        .is_err()
+    {
+        timeline.record(
+            "updateMediaDescriptions",
+            "publish-off timed out; leaving anyway",
+        );
+    }
+}
+
 /// Places the Echo test call on its own non-ringable Trouter instance; the app uses a shared engine instead.
 pub async fn run_test_call(
     session: &Session,
@@ -928,6 +951,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hanging_up_leaves_after_the_publish_off_limit_when_publishing_never_stops() {
+        let (_handle, control) = crate::control::call_channel();
+        let mut state = CallState::Connected {
+            since: std::time::Instant::now(),
+        };
+        let timeline = Timeline::new(false);
+        let hang_up = leave_then(
+            &mut state,
+            &control,
+            &timeline,
+            std::future::pending::<()>(),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), hang_up)
+                .await
+                .is_ok()
+        );
+        assert!(
+            timeline
+                .entries()
+                .iter()
+                .any(|entry| entry.detail == "publish-off timed out; leaving anyway")
+        );
+    }
+
+    #[tokio::test]
+    async fn hanging_up_ends_the_call_before_publishing_stops() {
+        let (mut handle, control) = crate::control::call_channel();
+        let mut state = CallState::Connected {
+            since: std::time::Instant::now(),
+        };
+        let slow_publish_off = std::future::pending::<()>();
+        let timeline = Timeline::new(false);
+        let hang_up = leave_then(&mut state, &control, &timeline, slow_publish_off);
+        let _ = tokio::time::timeout(Duration::from_millis(20), hang_up).await;
+        assert!(matches!(
+            handle.updates.try_recv(),
+            Ok(CallUpdate::State(CallState::Ended { .. }))
+        ));
+    }
+
+    #[tokio::test]
     async fn a_hanging_setup_step_ends_on_cancel_or_after_the_step_timeout() {
         let (handle, mut control) = crate::control::call_channel();
         handle.commands.send(CallCommand::Hangup).unwrap();
@@ -1345,6 +1410,7 @@ mod tests {
             true,
             true,
             &camera_mid,
+            None,
             Some(local_share_mid.clone()),
             None,
         )
@@ -1636,6 +1702,7 @@ mod tests {
                 false,
                 false,
                 CAMERA_MID,
+                None,
                 None,
                 None,
             )

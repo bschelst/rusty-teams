@@ -97,7 +97,8 @@ impl GatewaySettings {
 
     /// The keyring entry of this user on this gateway, per named account.
     fn keyring_account(&self) -> String {
-        store::account::scoped(&format!("{}@{}", self.user.trim(), self.address.trim()))
+        store::account::process()
+            .scoped(&format!("{}@{}", self.user.trim(), self.address.trim()))
             .into_owned()
     }
 }

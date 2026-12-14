@@ -95,7 +95,7 @@ async fn landed_on_sign_in(shim: &gateway_client::Shim) -> bool {
 }
 
 pub fn start(target: GatewayTarget) -> Option<Arc<dyn session::Transport>> {
-    let label = gateway_client::label(store::account::current());
+    let label = gateway_client::label(store::account::process().name());
     let address = target.address.clone();
     let connect: Connector = Arc::new(move || {
         let target = target.clone();

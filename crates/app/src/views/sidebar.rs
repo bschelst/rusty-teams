@@ -41,12 +41,12 @@ use crate::notice::truncated;
 use crate::sidebar_model::{
     AvatarSpec, ChannelOrderInput, ChatItem, MentionBadge, NameStyle, NameWeight, Preview, Section,
     SectionInput, SectionKind, Step, build_sections, channel_badge, channel_name_style,
-    channel_shown, channel_shows_unread, deleted_chat_preview, empty_folder_hint,
+    channel_shown, channel_shows_unread, chat_name_style, deleted_chat_preview, empty_folder_hint,
     older_chats_trigger_resets, step_id, team_badge, team_channel_rows, team_hoisted,
     team_name_style, visible_channel_ids, wants_older_chats,
 };
 use crate::theme;
-use app_ui_kit::layout::SIDEBAR_WIDTH;
+use app_ui_kit::render::elements::emoji_label;
 use gpui_kit::component::input::InputState;
 
 pub(crate) mod channel_filter_bar;
@@ -128,6 +128,31 @@ impl SidebarTab {
             SidebarTab::Calls => tr("rail.calls"),
             SidebarTab::Agents => tr("rail.agents"),
         }
+    }
+
+    /// The name a saved view uses for this tab.
+    pub fn key(self) -> &'static str {
+        match self {
+            SidebarTab::Activity => "activity",
+            SidebarTab::Chats => "chats",
+            SidebarTab::Channels => "channels",
+            SidebarTab::Calendar => "calendar",
+            SidebarTab::Calls => "calls",
+            SidebarTab::Agents => "agents",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [
+            SidebarTab::Activity,
+            SidebarTab::Chats,
+            SidebarTab::Channels,
+            SidebarTab::Calendar,
+            SidebarTab::Calls,
+            SidebarTab::Agents,
+        ]
+        .into_iter()
+        .find(|tab| tab.key() == key)
     }
 }
 
@@ -546,17 +571,34 @@ impl SidebarView {
         self.open_tab(SidebarTab::Agents, cx);
     }
 
+    pub fn tab_available(&self, tab: SidebarTab, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        match tab {
+            SidebarTab::Agents => crate::agents::agents_enabled(cx),
+            SidebarTab::Calendar => state.calendar_available(),
+            SidebarTab::Channels => state.mode.capabilities().teams_and_channels,
+            SidebarTab::Calls => state.mode.capabilities().calls(),
+            SidebarTab::Activity | SidebarTab::Chats => true,
+        }
+    }
+
+    /// Shows the tab of the last run. [`Self::enter_tab`] follows once the user sees the window.
+    /// `hidden_selection` is the conversation to open when the user goes back to its tab.
+    pub fn restore_tab(
+        &mut self,
+        tab: SidebarTab,
+        hidden_selection: Option<&Selection>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab = tab;
+        if let Some(selection) = hidden_selection {
+            self.last_views.remember(selection);
+        }
+        cx.notify();
+    }
+
     pub fn open_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
-        if tab == SidebarTab::Agents && !crate::agents::agents_enabled(cx) {
-            return;
-        }
-        if tab == SidebarTab::Calendar && !self.state.read(cx).calendar_available() {
-            return;
-        }
-        let caps = self.state.read(cx).mode.capabilities();
-        if (tab == SidebarTab::Channels && !caps.teams_and_channels)
-            || (tab == SidebarTab::Calls && !caps.calls())
-        {
+        if !self.tab_available(tab, cx) {
             return;
         }
         let changed = self.tab != tab;
@@ -568,7 +610,12 @@ impl SidebarView {
             self.restore_last_view(tab, cx);
             cx.emit(SidebarEvent::TabChanged);
         }
-        match tab {
+        self.enter_tab(cx);
+    }
+
+    /// What opening the current tab does besides showing it.
+    pub fn enter_tab(&mut self, cx: &mut Context<Self>) {
+        match self.tab {
             SidebarTab::Calls => self.state.update(cx, |state, cx| {
                 state.refresh_call_history(cx);
                 state.refresh_calendar(cx);
@@ -883,7 +930,11 @@ impl SidebarView {
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text_soft())
-                    .child(section.name.clone()),
+                    .child(emoji_label(
+                        section.name.clone().into(),
+                        FontWeight::SEMIBOLD,
+                        theme::text_soft(),
+                    )),
             )
             .when(section.collapsed && section.unread_chats > 0, |header| {
                 header.child(count_badge(section.unread_chats, false))
@@ -1069,18 +1120,19 @@ impl SidebarView {
             Some(kind) => with_presence(avatar, kind, avatar_size, ring).into_any_element(),
             None => avatar,
         };
+        let name_style = chat_name_style(unread, selected);
         let name = div()
             .flex_1()
             .min_w_0()
             .truncate()
             .text_size(px(14.))
-            .font_weight(if unread {
-                FontWeight::BOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(theme::text())
-            .child(item.title.clone());
+            .font_weight(name_weight(name_style))
+            .text_color(name_color(name_style))
+            .child(emoji_label(
+                item.title.clone().into(),
+                name_weight(name_style),
+                name_color(name_style),
+            ));
         let row_group = SharedString::from(format!("chat-row-{}", item.id));
         let time = h_flex()
             .flex_none()
@@ -1509,7 +1561,11 @@ impl SidebarView {
                                     .text_size(px(13.5))
                                     .font_weight(name_weight(name_style))
                                     .text_color(name_color(name_style))
-                                    .child(format!("{} / {}", team.name, channel.name)),
+                                    .child(emoji_label(
+                                        format!("{} / {}", team.name, channel.name).into(),
+                                        name_weight(name_style),
+                                        name_color(name_style),
+                                    )),
                             )
                             .children(notification_badge(notifications.level))
                             .child(
@@ -1627,7 +1683,11 @@ impl SidebarView {
                         .text_size(px(13.5))
                         .font_weight(name_weight(name_style))
                         .text_color(name_color(name_style))
-                        .child(entry.team.name.clone()),
+                        .child(emoji_label(
+                            entry.team.name.clone().into(),
+                            name_weight(name_style),
+                            name_color(name_style),
+                        )),
                 )
                 .children(badge.map(mention_badge))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1807,7 +1867,11 @@ impl SidebarView {
                             .text_size(px(13.5))
                             .font_weight(name_weight(name_style))
                             .text_color(name_color(name_style))
-                            .child(channel.name.clone()),
+                            .child(emoji_label(
+                                channel.name.clone().into(),
+                                name_weight(name_style),
+                                name_color(name_style),
+                            )),
                     )
                     .when(is_private_channel(channel), |name| {
                         name.child(div().flex_none().child(symbol(
@@ -2346,7 +2410,7 @@ impl Render for SidebarView {
         };
         v_flex()
             .debug_selector(|| "shell/islands/sidebar".into())
-            .w(px(SIDEBAR_WIDTH))
+            .w_full()
             .h_full()
             .flex_none()
             .bg(theme::surface())

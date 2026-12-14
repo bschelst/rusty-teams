@@ -123,7 +123,6 @@ settings:
     language: LANGUAGE
     regional_format: REGIONAL FORMAT
     theme: THEME
-    app_icon: APP ICON
     appearance_and_sound: APPEARANCE AND SOUND
     sound: SOUND
   calendar:
@@ -217,6 +216,8 @@ settings:
   general:
     auto_start: Auto-start Teams
     open_in_background: Open application in background
+    reopen_last_view: "Reopen where you left off"
+    reopen_last_view_detail: "Opens the last chat, channel or view when the app starts. Off starts on Chat. Applies to this organization only"
     show_in_tray: Show icon in the tray
     show_in_tray_detail: "In the macOS menu bar or the system tray. Without it, closing the window quits the app"
     close_to_tray: "On close, keep the application running"
@@ -272,9 +273,6 @@ settings:
     theme_light: Light
     theme_dark: Dark
     theme_high_contrast: High contrast
-    app_icon: App icon
-    app_icon_detail_windows: "Shown in the title bar, taskbar and tray. Pinned shortcuts keep the icon of the .exe"
-    app_icon_detail: "Shown in the title bar, taskbar and tray"
     language:
       title: Language
       detail: Language for Rusty Teams and controls
@@ -584,6 +582,12 @@ calls:
     details: Details
     details_placeholder: Add details
     teams_link_added: Teams meeting link is added
+    show_as: Show as
+    show_as_free: Free
+    show_as_working_elsewhere: Working elsewhere
+    show_as_tentative: Tentative
+    show_as_busy: Busy
+    show_as_out_of_office: Out of office
 calendar:
   peek:
     all_day: All day
@@ -759,6 +763,7 @@ auth:
     personal_account_unsupported: Personal Microsoft accounts are not supported yet. Sign in with a work or school account. The app checks again once a minute.
     live_unavailable: Live updates unavailable
     last_synced: "Last synced %{time}"
+    sign_in_page: "Sign-in page: %{host}"
   email_prompt:
     title: Sign in to Teams
     hint: Enter your email so the app can tell a work or school account from a personal one.
@@ -976,6 +981,7 @@ proposal:
   edit: Edit
   discard: Discard
 composer:
+  emoji_gifs_stickers: "Emoji, GIFs and Stickers"
   placeholder: Type a message
   message_to: "Message %{name}"
   reply_in_thread: Reply in thread
