@@ -100,7 +100,10 @@ pub struct Session {
     token_waits: Arc<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     native: Option<Arc<NativeHttp>>,
     tenant: Option<Arc<str>>,
+    browser_id: usize,
 }
+
+static NEXT_BROWSER_ID: AtomicUsize = AtomicUsize::new(1);
 
 impl Session {
     pub async fn connect(endpoint: &str) -> Result<Self> {
@@ -127,6 +130,7 @@ impl Session {
         Ok(Session {
             native: native_http(&config),
             tenant: None,
+            browser_id: NEXT_BROWSER_ID.fetch_add(1, Ordering::Relaxed),
             transport,
             config,
             // The personal path runs a narrower app set, so the queue follows the config.
@@ -173,10 +177,11 @@ impl Session {
         self.tenant.as_deref()
     }
 
-    /// The same for every clone and tenant of one browser connection, a other sign in or
-    /// account has a new one. For caches that must not outlive the signed in user.
+    /// The same for every clone and tenant of one browser connection, never used again for a
+    /// other one. The user can sign in as somebody else on the same connection, so a cache
+    /// must be cleared on a sign-in to.
     pub fn browser_id(&self) -> usize {
-        Arc::as_ptr(&self.transport) as *const () as usize
+        self.browser_id
     }
 
     pub async fn request(
@@ -385,6 +390,8 @@ impl Session {
                     }
                     return Ok((results, Path::Page));
                 }
+                // the page may have sent the write before its tab was lost, the caller must know
+                Err(error @ Error::WriteInterrupted(_)) => return Err(error),
                 Ok(None) | Err(_) => return Ok((results, Path::Native)),
             }
         }

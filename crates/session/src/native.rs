@@ -54,9 +54,12 @@ const DIRECT_DOWN_FOR: Duration = Duration::from_secs(180);
 /// A TLS handshake that stalls must not hold a request for the whole timeout.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const BAD_BASE64: &str = "request body is no valid base64";
+/// Start of the reason when there was no connection at all, so nothing was sent.
+const NOT_CONNECTED: &str = "not connected";
 
 /// True when the page may send this request again: the direct one never reached the server,
-/// or it is a GET that is safe to repeat.
+/// or it is a GET that is safe to repeat. A write that timed out or lost its connection may
+/// have arrived, sending it again could post a message twice.
 pub(crate) fn page_may_retry(request: &Request, answer: &ApiResponse) -> bool {
     if answer.status != 0 {
         return false;
@@ -67,7 +70,7 @@ pub(crate) fn page_may_retry(request: &Request, answer: &ApiResponse) -> bool {
     if reason == BAD_BASE64 {
         return false;
     }
-    matches!(request.method, Method::Get) || reason.starts_with("error sending request")
+    matches!(request.method, Method::Get) || reason.starts_with(NOT_CONNECTED)
 }
 
 /// A slow uplink still sends this much per second: a upload gets this much more time
@@ -239,8 +242,13 @@ impl NativeHttp {
                     self.mark_down();
                 }
                 // the source chain says what failed (reset, timeout, tls), the top line only "error sending request"
+                let connected = !error.is_connect();
                 let error = error.without_url();
-                let mut reason = error.to_string();
+                let mut reason = if connected {
+                    error.to_string()
+                } else {
+                    format!("{NOT_CONNECTED}: {error}")
+                };
                 let mut source = std::error::Error::source(&error);
                 while let Some(inner) = source {
                     reason.push_str(": ");
@@ -494,6 +502,36 @@ fn usable_until(token: &str, margin: Duration) -> Option<Instant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a POST answers when the server is at `address`, and if the page may send it again.
+    async fn post_to(address: std::net::SocketAddr) -> (ApiResponse, bool) {
+        let http = NativeHttp::new(Duration::from_secs(2), 1024).unwrap();
+        let mut request = Request::get(format!("http://{address}/"));
+        request.method = Method::Post;
+        let answer = http.execute(&request, None).await;
+        let again = page_may_retry(&request, &answer);
+        (answer, again)
+    }
+
+    #[tokio::test]
+    async fn a_write_is_only_sent_again_when_it_never_left() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // the server takes the request and closes without an answer: it can have arrived
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0u8; 1024];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut bytes).await;
+        });
+        let (answer, again) = post_to(address).await;
+        server.await.unwrap();
+        assert_eq!(answer.status, 0);
+        assert!(!again, "{:?}", answer.body);
+        // nobody listens there anymore, so nothing was sent
+        let (answer, again) = post_to(address).await;
+        assert_eq!(answer.status, 0);
+        assert!(again, "{:?}", answer.body);
+    }
 
     #[test]
     fn a_big_upload_gets_more_time_than_the_normal_timeout() {

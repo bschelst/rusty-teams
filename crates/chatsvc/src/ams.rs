@@ -59,6 +59,12 @@ fn page_failed_recently(now: Instant) -> bool {
 static SKYPE_TOKENS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The app needs a new sign-in, that can be another user: the old user's tokens go, they
+/// live up to a day and would still work.
+pub fn forget_skype_tokens() {
+    SKYPE_TOKENS.lock().expect("skype tokens").clear();
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmsImage {
     pub object_id: String,
