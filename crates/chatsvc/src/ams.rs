@@ -41,8 +41,21 @@ const SKYPE_MARGIN: Duration = Duration::from_secs(60);
 const PAGE_IMAGE_WAIT: Duration = Duration::from_secs(6);
 /// the upload gets more: a page that works answers the create and put in time
 const PAGE_UPLOAD_WAIT: Duration = Duration::from_secs(20);
+/// the native fallback, token fetch included (that can wait on the page to)
+const NATIVE_UPLOAD_WAIT: Duration = Duration::from_secs(45);
 
-/// Skype tokens fetched from here, per tenant ("" is the home org).
+/// The last page upload that failed. Shortly after it the next images go native at once.
+static PAGE_UPLOAD_FAILED: Mutex<Option<Instant>> = Mutex::new(None);
+const PAGE_FAILED_SKIP: Duration = Duration::from_secs(120);
+
+fn page_failed_recently(now: Instant) -> bool {
+    PAGE_UPLOAD_FAILED
+        .lock()
+        .expect("page upload state")
+        .is_some_and(|at| now.saturating_duration_since(at) < PAGE_FAILED_SKIP)
+}
+
+/// Skype tokens fetched from here, per browser connection and tenant ("" is the home org).
 static SKYPE_TOKENS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -116,6 +129,13 @@ impl Ams {
             "base64": STANDARD.encode(bytes),
         });
         let uplink = Duration::from_secs(bytes.len() as u64 / SLOW_UPLINK_BYTES_PER_SECOND);
+        // the page failed just now (more images in one send): not again 20 s waiting on it
+        if page_failed_recently(Instant::now()) {
+            log::info!("ams: page upload failed shortly before, image goes native");
+            return self
+                .upload_native_in_time(conversation_id, bytes, filename, uplink)
+                .await;
+        }
         // A large upload can take minutes; on the shared queue it would hold up sync and token refreshes.
         let session = self.session.with_independent_page_queue();
         let ran = tokio::time::timeout(
@@ -148,7 +168,30 @@ impl Ams {
             ),
         };
         log::info!("ams: image not uploaded in the page ({page_error}), trying native");
-        self.upload_native(conversation_id, bytes, filename).await
+        *PAGE_UPLOAD_FAILED.lock().expect("page upload state") = Some(Instant::now());
+        self.upload_native_in_time(conversation_id, bytes, filename, uplink)
+            .await
+    }
+
+    /// upload_native with a end: the token for native can come from the same frozen page,
+    /// a error lets the send show failed in stead of the clock forever
+    async fn upload_native_in_time(
+        &self,
+        conversation_id: &str,
+        bytes: &[u8],
+        filename: &str,
+        uplink: Duration,
+    ) -> Result<AmsImage> {
+        // twice the uplink: native sends on half the speed the page assumes
+        let wait = NATIVE_UPLOAD_WAIT + uplink * 2;
+        match tokio::time::timeout(wait, self.upload_native(conversation_id, bytes, filename)).await
+        {
+            Ok(uploaded) => uploaded,
+            Err(_) => Err(Error::UnexpectedAnswer(format!(
+                "ams: image not uploaded natively within {} s",
+                wait.as_secs()
+            ))),
+        }
     }
 
     /// The same create and put as ams_upload.js, sent from here with a skype token.
@@ -165,25 +208,43 @@ impl Ams {
         }
         ensure_success(&created)?;
         let object_id = uploaded_object_id(&created.body)?;
-        let token = self.skype_token(false).await?;
-        let mut headers = skype_headers(&token);
-        headers.push(("Content-Type".into(), "application/octet-stream".into()));
-        headers.push((
-            "Content-Range".into(),
-            format!("bytes 0-{}/{}", bytes.len().saturating_sub(1), bytes.len()),
-        ));
-        let put = Request::anonymous_bytes(
-            Method::Put,
-            format!("{AMS_BASE}v1/objects/{object_id}/content/imgpsh"),
-            headers,
-            STANDARD.encode(bytes),
-        );
-        let stored = self.native_send(put).await?;
+        let encoded = STANDARD.encode(bytes);
+        let mut stored = self
+            .native_put(&object_id, bytes.len(), &encoded, false)
+            .await?;
+        if stored.status == 401 {
+            stored = self
+                .native_put(&object_id, bytes.len(), &encoded, true)
+                .await?;
+        }
         ensure_success(&stored)?;
         Ok(AmsImage {
             url: full_size_url(&object_id),
             object_id,
         })
+    }
+
+    async fn native_put(
+        &self,
+        object_id: &str,
+        len: usize,
+        encoded: &str,
+        refresh: bool,
+    ) -> Result<session::ApiResponse> {
+        let token = self.skype_token(refresh).await?;
+        let mut headers = skype_headers(&token);
+        headers.push(("Content-Type".into(), "application/octet-stream".into()));
+        headers.push((
+            "Content-Range".into(),
+            format!("bytes 0-{}/{}", len.saturating_sub(1), len),
+        ));
+        let put = Request::anonymous_bytes(
+            Method::Put,
+            format!("{AMS_BASE}v1/objects/{object_id}/content/imgpsh"),
+            headers,
+            encoded.to_owned(),
+        );
+        self.native_send(put).await
     }
 
     async fn native_create(&self, body: &Value, refresh: bool) -> Result<session::ApiResponse> {
@@ -297,7 +358,12 @@ impl Ams {
 
     /// A skype token from authsvc, the same call skype_token.js makes in the page.
     async fn skype_token(&self, refresh: bool) -> Result<String> {
-        let key = self.session.tenant().unwrap_or_default().to_owned();
+        // per browser connection to: after a sign out or other account the old user's
+        // token must not be used (a skype token lives up to a day)
+        let key = skype_token_key(
+            self.session.browser_id(),
+            self.session.tenant().unwrap_or_default(),
+        );
         if !refresh
             && let Some((token, until)) = SKYPE_TOKENS.lock().expect("skype tokens").get(&key)
             && Instant::now() + SKYPE_MARGIN < *until
@@ -314,12 +380,17 @@ impl Ams {
             )
             .await?;
         let (token, lifetime) = skype_token_of(&answer.body)?;
-        SKYPE_TOKENS
-            .lock()
-            .expect("skype tokens")
-            .insert(key, (token.clone(), Instant::now() + lifetime));
+        let now = Instant::now();
+        let mut tokens = SKYPE_TOKENS.lock().expect("skype tokens");
+        // tokens of old connections go when they ran out, the map does not grow
+        tokens.retain(|_, (_, until)| *until > now);
+        tokens.insert(key, (token.clone(), now + lifetime));
         Ok(token)
     }
+}
+
+fn skype_token_key(browser: usize, tenant: &str) -> String {
+    format!("{browser}|{tenant}")
 }
 
 /// The object ams_upload.js creates: an inline image readable by the chat's members.
@@ -368,6 +439,13 @@ mod tests {
         assert_eq!(lifetime, DEFAULT_SKYPE_LIFETIME);
         assert!(skype_token_of(&json!({"tokens": {"skypeToken": ""}})).is_err());
         assert!(skype_token_of(&json!({})).is_err());
+    }
+
+    #[test]
+    fn a_skype_token_is_kept_per_browser_and_tenant() {
+        assert_ne!(skype_token_key(1, ""), skype_token_key(2, ""));
+        assert_ne!(skype_token_key(1, ""), skype_token_key(1, "guest-tenant"));
+        assert_eq!(skype_token_key(7, "t"), skype_token_key(7, "t"));
     }
 
     #[test]

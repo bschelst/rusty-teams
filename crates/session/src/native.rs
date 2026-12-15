@@ -44,6 +44,39 @@ pub(crate) struct NativeHttp {
     client: reqwest::Client,
     tokens: Mutex<HashMap<TokenKey, HeldToken>>,
     max_bytes: u64,
+    timeout: Duration,
+    /// Set when a direct request did not reach the server, the page sends until then.
+    down_until: Mutex<Option<Instant>>,
+}
+
+/// How long the page path sends alone after a direct request could not connect.
+const DIRECT_DOWN_FOR: Duration = Duration::from_secs(180);
+/// A TLS handshake that stalls must not hold a request for the whole timeout.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const BAD_BASE64: &str = "request body is no valid base64";
+
+/// True when the page may send this request again: the direct one never reached the server,
+/// or it is a GET that is safe to repeat.
+pub(crate) fn page_may_retry(request: &Request, answer: &ApiResponse) -> bool {
+    if answer.status != 0 {
+        return false;
+    }
+    let Some(reason) = answer.body.as_str() else {
+        return false;
+    };
+    if reason == BAD_BASE64 {
+        return false;
+    }
+    matches!(request.method, Method::Get) || reason.starts_with("error sending request")
+}
+
+/// A slow uplink still sends this much per second: a upload gets this much more time
+/// on top of the normal timeout, a big image did not fit in it.
+const SLOW_UPLINK_BYTES_PER_SECOND: u64 = 64 * 1024;
+
+/// The time for one request with `body_bytes` to send.
+fn upload_timeout(base: Duration, body_bytes: usize) -> Duration {
+    base + Duration::from_secs(body_bytes as u64 / SLOW_UPLINK_BYTES_PER_SECOND)
 }
 
 impl NativeHttp {
@@ -51,6 +84,7 @@ impl NativeHttp {
         ensure_crypto_provider();
         let client = reqwest::Client::builder()
             .timeout(timeout)
+            .connect_timeout(CONNECT_TIMEOUT.min(timeout))
             .dns_resolver(std::sync::Arc::new(TimedResolver))
             .connector_layer(TimedConnectLayer)
             .redirect(reqwest::redirect::Policy::custom(redirect_policy))
@@ -60,7 +94,34 @@ impl NativeHttp {
             client,
             tokens: Mutex::new(HashMap::new()),
             max_bytes,
+            timeout,
+            down_until: Mutex::new(None),
         })
+    }
+
+    /// The direct route failed to connect short ago, so the page sends for now.
+    pub(crate) fn is_down(&self) -> bool {
+        let mut down = self.down_until.lock().unwrap_or_else(|p| p.into_inner());
+        match *down {
+            Some(until) if Instant::now() < until => true,
+            Some(_) => {
+                *down = None;
+                log::info!("session: trying direct requests again");
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn mark_down(&self) {
+        let mut down = self.down_until.lock().unwrap_or_else(|p| p.into_inner());
+        if down.is_none() {
+            log::warn!(
+                "session: direct requests do not reach the server, the page sends for {} s",
+                DIRECT_DOWN_FOR.as_secs()
+            );
+        }
+        *down = Some(Instant::now() + DIRECT_DOWN_FOR);
     }
 
     pub(crate) fn forget(&self, scope: &Scope) {
@@ -161,13 +222,42 @@ impl NativeHttp {
     }
 
     async fn execute(&self, request: &Request, credential: Option<&(App, String)>) -> ApiResponse {
+        // a body that is no base64 went out empty before, and a 200 then looked like success
+        if let Some(encoded) = &request.body_base64
+            && STANDARD.decode(encoded).is_err()
+        {
+            return ApiResponse {
+                status: 0,
+                body: Value::String(BAD_BASE64.into()),
+                retry_after: None,
+            };
+        }
         match self.exchange(request, credential).await {
             Ok(response) => response,
-            Err(error) => ApiResponse {
-                status: 0,
-                body: Value::String(error.without_url().to_string()),
-                retry_after: None,
-            },
+            Err(error) => {
+                if error.is_connect() || error.is_timeout() || error.is_request() {
+                    self.mark_down();
+                }
+                // the source chain says what failed (reset, timeout, tls), the top line only "error sending request"
+                let error = error.without_url();
+                let mut reason = error.to_string();
+                let mut source = std::error::Error::source(&error);
+                while let Some(inner) = source {
+                    reason.push_str(": ");
+                    reason.push_str(&inner.to_string());
+                    source = inner.source();
+                }
+                let host = reqwest::Url::parse(&request.url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .unwrap_or_default();
+                log::warn!("session: direct request to {host} failed: {reason}");
+                ApiResponse {
+                    status: 0,
+                    body: Value::String(reason),
+                    retry_after: None,
+                }
+            }
         }
     }
 
@@ -226,7 +316,11 @@ impl NativeHttp {
         if see_other {
             // the redirect asks for a GET, the body stays behind
         } else if let Some(encoded) = &request.body_base64 {
-            builder = builder.body(STANDARD.decode(encoded).unwrap_or_default());
+            // checked in execute, so the decode does not fail here
+            let body = STANDARD.decode(encoded).unwrap_or_default();
+            builder = builder
+                .timeout(upload_timeout(self.timeout, body.len()))
+                .body(body);
         } else if let Some(body) = &request.body {
             if !has_content_type {
                 builder = builder.header("Content-Type", "application/json");
@@ -400,6 +494,17 @@ fn usable_until(token: &str, margin: Duration) -> Option<Instant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_upload_gets_more_time_than_the_normal_timeout() {
+        let base = Duration::from_secs(60);
+        assert_eq!(upload_timeout(base, 1000), base);
+        // 6 MB on 64 KiB/s is 91 s more
+        assert_eq!(
+            upload_timeout(base, 6_000_000),
+            base + Duration::from_secs(91)
+        );
+    }
 
     #[test]
     fn a_redirect_to_the_presence_region_is_followed_with_the_token() {
