@@ -695,6 +695,7 @@ auth:
     sign_in_phone_working: Preparando el inicio de sesión en el gateway…
     sign_in_phone_asked: Inicio de sesión solicitado en el gateway. Abre la notificación de Microsoft de la app kopermail-gateway e inicia sesión.
     sign_in_phone_failed: No se ha podido contactar con el gateway. Comprueba que la app kopermail-gateway está abierta y vuelve a pulsar Iniciar sesión.
+    sign_in_phone_open: Teams en el teléfono no pasó al inicio de sesión de Microsoft. Abre la app kopermail-gateway e inicia sesión en Teams allí, o vuelve a pulsar Iniciar sesión.
     back_to_org: "Volver a %{name}"
     personal_account_unsupported: Las cuentas personales de Microsoft aún no son compatibles. Inicia sesión con una cuenta profesional o educativa. La aplicación lo comprueba de nuevo una vez por minuto.
     live_unavailable: Actualizaciones en directo no disponibles

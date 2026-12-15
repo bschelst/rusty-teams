@@ -89,6 +89,8 @@ pub enum PhoneSignIn {
     Working = 1,
     Asked = 2,
     Failed = 3,
+    /// the window is asked, but the phone page did not reach the microsoft sign-in
+    OpenApp = 4,
 }
 
 static PHONE_SIGN_IN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -102,6 +104,7 @@ pub fn phone_sign_in() -> PhoneSignIn {
         1 => PhoneSignIn::Working,
         2 => PhoneSignIn::Asked,
         3 => PhoneSignIn::Failed,
+        4 => PhoneSignIn::OpenApp,
         _ => PhoneSignIn::Idle,
     }
 }
@@ -122,6 +125,7 @@ fn sign_in_key_for(on_phone: bool, step: PhoneSignIn) -> &'static str {
         PhoneSignIn::Working => "auth.banner.sign_in_phone_working",
         PhoneSignIn::Asked => "auth.banner.sign_in_phone_asked",
         PhoneSignIn::Failed => "auth.banner.sign_in_phone_failed",
+        PhoneSignIn::OpenApp => "auth.banner.sign_in_phone_open",
     }
 }
 
@@ -385,7 +389,12 @@ mod tests {
             sign_in_key_for(true, PhoneSignIn::Failed),
             "auth.banner.sign_in_phone_failed"
         );
+        assert_eq!(
+            sign_in_key_for(true, PhoneSignIn::OpenApp),
+            "auth.banner.sign_in_phone_open"
+        );
         for key in [
+            "auth.banner.sign_in_phone_open",
             "auth.banner.sign_in_phone_working",
             "auth.banner.sign_in_phone_asked",
             "auth.banner.sign_in_phone_failed",

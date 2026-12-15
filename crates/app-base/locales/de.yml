@@ -759,6 +759,7 @@ auth:
     sign_in_phone_working: Anmeldung wird auf dem Gateway vorbereitet…
     sign_in_phone_asked: Anmeldung auf dem Gateway angefragt. Öffne die Microsoft-Benachrichtigung der kopermail-gateway App und melde dich an.
     sign_in_phone_failed: Das Gateway wurde nicht erreicht. Prüfe, ob die kopermail-gateway App läuft, und tippe erneut auf Anmelden.
+    sign_in_phone_open: Teams auf dem Telefon ist nicht zur Microsoft-Anmeldung gewechselt. Öffne die kopermail-gateway App und melde dich dort bei Teams an, oder tippe erneut auf Anmelden.
     back_to_org: "Zurück zu %{name}"
     personal_account_unsupported: Persönliche Microsoft-Konten werden noch nicht unterstützt. Melde dich mit einem Arbeits- oder Schulkonto an. Die App prüft etwa einmal pro Minute erneut.
     live_unavailable: Live-Updates nicht verfügbar

@@ -1400,7 +1400,8 @@ impl AppShell {
 }
 
 /// How long the banner is redrawn after the sign in button, the phone steps take about 30s.
-const PHONE_SIGN_IN_REDRAWS: u32 = 60;
+// two waits of 15 s for the sign-in page, the heals and the reconnect tries: over a minute
+const PHONE_SIGN_IN_REDRAWS: u32 = 180;
 const PHONE_SIGN_IN_REDRAW_GAP: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The phone sign-in runs on the tokio side and can not wake the window. Redraw the

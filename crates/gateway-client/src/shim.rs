@@ -94,6 +94,13 @@ impl Shim {
         async move { heal(hub.link().await?).await }
     }
 
+    /// The heal plus teams' dead sign-in removed, so teams goes to the microsoft sign-in.
+    /// Only for the sign in button, when the heal alone left teams on /v2/.
+    pub fn heal_signed_out(&self) -> impl Future<Output = Result<usize, String>> + Send + 'static {
+        let hub = self.hub.clone();
+        async move { heal_pages(hub.link().await?, true).await }
+    }
+
     /// The sign in button when the phone page is on the microsoft sign-in. The link is
     /// opened again: the gateway shows its "Microsoft wants a sign-in" notification only
     /// on a new hello, and loads teams again in a fresh sign-in. A link that lives on
@@ -234,6 +241,11 @@ struct LinkState {
     error_heal: Option<Instant>,
     /// a heal runs till then: navigations of the app wait
     heal_until: Option<Instant>,
+    /// heals that run now, the hold ends only when the last one is done
+    heals: u32,
+    /// a page was on the microsoft sign-in on this link. Teams after that is a real
+    /// sign in, teams alone is not (after AADSTS70045 teams stays on /v2/)
+    saw_sign_in: bool,
 }
 
 /// The user agent of one page target, through a session of the shim itself.
@@ -275,6 +287,34 @@ fn ran_in_error_page(answer: &Value) -> bool {
 impl LinkState {
     fn healing(&self, now: Instant) -> bool {
         self.heal_until.is_some_and(|until| now < until)
+    }
+
+    /// a heal of the button, a error page and a rescue can run at the same time,
+    /// the first one done must not end the hold of the others
+    fn heal_started(&mut self, now: Instant) {
+        self.heals += 1;
+        let until = now + HEAL_HOLD;
+        self.heal_until = Some(self.heal_until.map_or(until, |old| old.max(until)));
+    }
+
+    fn heal_done(&mut self) {
+        self.heals = self.heals.saturating_sub(1);
+        if self.heals == 0 {
+            self.heal_until = None;
+        }
+    }
+
+    /// True when teams on screen means signed in: the sign-in page came before it.
+    fn signed_in_by(&mut self, info: &Value) -> bool {
+        if sign_in_target(info) {
+            self.saw_sign_in = true;
+            return false;
+        }
+        if teams_loaded(info) && self.saw_sign_in {
+            self.saw_sign_in = false;
+            return true;
+        }
+        false
     }
 
     /// True when the error page may be healed now, and remembers it.
@@ -539,8 +579,9 @@ impl Link {
                     if let Some(target) = maybe_error_page(info) {
                         tokio::spawn(check_error_page(self.clone(), target));
                     }
-                    if teams_loaded(info) {
-                        // signed in again: later connects hidden, no sign-in notification
+                    // signed in again: later connects hidden, no sign-in notification.
+                    // teams alone is no proof, it stays on /v2/ with a dead token to
+                    if state.signed_in_by(info) {
                         crate::client::want_sign_in_window(false);
                     }
                 }
@@ -880,6 +921,43 @@ mod tests {
     type Seen = Arc<Mutex<Vec<Value>>>;
 
     #[test]
+    fn teams_alone_is_no_sign_in_only_after_the_sign_in_page() {
+        let teams = json!({"type": "page", "url": "https://teams.cloud.microsoft/v2/", "title": "Microsoft Teams"});
+        let login = json!({"type": "page", "url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize", "title": "Sign in"});
+        let mut state = LinkState::default();
+        assert!(
+            !state.signed_in_by(&teams),
+            "stuck on /v2/ is not signed in"
+        );
+        assert!(!state.signed_in_by(&login));
+        assert!(state.signed_in_by(&teams));
+        assert!(!state.signed_in_by(&teams), "once per sign in");
+    }
+
+    #[test]
+    fn the_hold_lasts_till_the_last_heal_is_done() {
+        let now = Instant::now();
+        let mut state = LinkState::default();
+        state.heal_started(now);
+        state.heal_started(now);
+        state.heal_done();
+        assert!(state.healing(now), "the other heal still runs");
+        state.heal_done();
+        assert!(!state.healing(now));
+    }
+
+    #[test]
+    fn the_dead_sign_in_is_only_removed_on_the_teams_origin() {
+        assert_eq!(teams_origin(), "https://teams.cloud.microsoft");
+        let script = FORGET_SIGN_IN.replace("__ORIGIN__", teams_origin());
+        assert!(script.contains("location.origin !== 'https://teams.cloud.microsoft'"));
+        // the same marks fetch.js reads the msal cache by
+        assert!(script.contains("credentialType") && script.contains("e.nonce"));
+        // all of teams' own auth state, else teams stays on its cached chats
+        assert!(script.contains("k.startsWith('tmp.auth.v1.')"));
+    }
+
+    #[test]
     fn a_webview_error_page_on_teams_is_checked() {
         let id = "8AF135215EEBCADE94E37B352143E883";
         let info = |url: &str, title: &str| json!({ "targetId": id, "type": "page", "url": url, "title": title });
@@ -902,6 +980,7 @@ mod tests {
         assert!(is_error_address(&href("chrome-error://chromewebdata/")));
         assert!(!is_error_address(&href(crate::START_URL)));
         assert!(!is_error_address(&json!({ "error": { "code": -32000 } })));
+        assert!(ERROR_ADDRESS.contains("location.origin === 'null'"));
     }
 
     /// A browser on the other end of the pipe: just enough devtools to test the shim.
@@ -1378,6 +1457,63 @@ fn forget(link: &Link, target: &str) {
 const UNREGISTER_WORKERS: &str = "navigator.serviceWorker.getRegistrations()\
     .then(rs => Promise.all(rs.map(r => r.unregister()))).then(done => done.length)";
 
+/// Teams' msal accounts and tokens in the page storage. After the sign-in frequency
+/// check (AADSTS70045) the refresh token is dead, but teams keeps it and stays on /v2/
+/// in stead of going to the microsoft sign-in. Without them teams signs in itself.
+/// Entries are found by content like session's fetch.js does: msal credentials and
+/// accounts, sealed msal entries (newer msal.js encrypts them), msal.* bookkeeping and
+/// everything of teams' own auth state. With only UserAuthState gone teams still knew the
+/// user: it stayed on /v2/ with the chats from its cache and a small sign in link, so the
+/// phone looked signed in. Only on the teams origin, `__ORIGIN__` is filled in.
+const FORGET_SIGN_IN: &str = "(() => { \
+    if (location.origin !== '__ORIGIN__') return {origin: location.origin, removed: -1}; \
+    const dead = (k, v) => { \
+      if (k.startsWith('msal.') || k.startsWith('tmp.auth.v1.')) return true; \
+      let e; try { e = JSON.parse(v); } catch (x) { return false; } \
+      if (!e || typeof e !== 'object') return false; \
+      return typeof e.credentialType === 'string' || (e.homeAccountId && e.authorityType) \
+        || (e.id && e.nonce && e.data); }; \
+    let removed = 0; \
+    for (const s of [localStorage, sessionStorage]) { \
+      for (const k of Object.keys(s)) { if (dead(k, s.getItem(k) || '')) { s.removeItem(k); removed++; } } } \
+    return {origin: location.origin, removed}; })()";
+
+/// The origin of the teams start page, like https://teams.cloud.microsoft
+fn teams_origin() -> &'static str {
+    let url = crate::START_URL;
+    let after_scheme = url.find("://").map_or(0, |at| at + 3);
+    url[after_scheme..]
+        .find('/')
+        .map_or(url, |slash| &url[..after_scheme + slash])
+}
+
+async fn forget_sign_in(link: &Link, session: &str) -> Result<u64, String> {
+    let expression = FORGET_SIGN_IN.replace("__ORIGIN__", teams_origin());
+    let answer = link
+        .call_in(
+            Some(session),
+            "Runtime.evaluate",
+            json!({ "expression": expression, "returnByValue": true }),
+        )
+        .await?;
+    if let Some(thrown) = answer.pointer("/result/exceptionDetails") {
+        let text = thrown
+            .pointer("/exception/description")
+            .or_else(|| thrown.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("script error");
+        return Err(text.chars().take(200).collect());
+    }
+    let value = answer.pointer("/result/result/value").ok_or("no answer")?;
+    match value.get("removed").and_then(Value::as_i64) {
+        Some(removed) if removed >= 0 => Ok(removed as u64),
+        _ => Err(format!(
+            "page not on the teams origin but on {}",
+            value.get("origin").and_then(Value::as_str).unwrap_or("?")
+        )),
+    }
+}
+
 /// The workers and their cache: a cached unsupported page would come back otherwise.
 /// Runs in the unsupported page, that is on the teams origin.
 const CLEAR_WORKER_CACHE: &str = "Promise.all([\
@@ -1405,24 +1541,39 @@ fn teams_pages(targets: &BTreeMap<String, Value>) -> Vec<String> {
 
 /// A page target on the microsoft sign-in.
 fn sign_in_page(targets: &BTreeMap<String, Value>) -> bool {
-    targets.values().any(|info| {
-        info.get("type").and_then(Value::as_str) == Some("page")
-            && info
-                .get("url")
-                .and_then(Value::as_str)
-                .and_then(crate::ua::agent_for)
-                == Some(Agent::Real)
-    })
+    targets.values().any(sign_in_target)
+}
+
+fn sign_in_target(info: &Value) -> bool {
+    info.get("type").and_then(Value::as_str) == Some("page")
+        && info
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(crate::ua::agent_for)
+            == Some(Agent::Real)
 }
 
 async fn heal(link: Arc<Link>) -> Result<usize, String> {
+    heal_pages(link, false).await
+}
+
+async fn heal_pages(link: Arc<Link>, forget: bool) -> Result<usize, String> {
     let pages = teams_pages(&link.state.lock().expect("gateway state").targets);
+    let total = pages.len();
     let mut healed = 0;
+    let mut last = String::new();
     for target in pages {
-        match heal_page(&link, &target).await {
+        match heal_page(&link, &target, forget).await {
             Ok(()) => healed += 1,
-            Err(error) => log::warn!("gateway: teams page not cleared: {error}"),
+            Err(error) => {
+                log::warn!("gateway: teams page not cleared: {error}");
+                last = error;
+            }
         }
+    }
+    // every page failed is no success, the button says failed then
+    if total > 0 && healed == 0 {
+        return Err(last);
     }
     Ok(healed)
 }
@@ -1520,7 +1671,7 @@ async fn check_error_page(link: Arc<Link>, target: String) {
         .call_in(
             Some(&session),
             "Runtime.evaluate",
-            json!({ "expression": "location.href", "returnByValue": true }),
+            json!({ "expression": ERROR_ADDRESS, "returnByValue": true }),
         )
         .await
     {
@@ -1575,6 +1726,11 @@ async fn open_worker_free(link: &Link, session: &str) -> Result<(), String> {
     Err("robots.txt did not load in time".into())
 }
 
+/// The address of a page, or "chrome-error:" for the error page of a android WebView: that
+/// one keeps the teams url but has no origin, so storage and the token are denied there.
+const ERROR_ADDRESS: &str = "location.origin === 'null' && location.protocol === 'https:' \
+    ? 'chrome-error:webview' : location.href";
+
 fn is_error_address(answer: &Value) -> bool {
     answer
         .pointer("/result/result/value")
@@ -1582,7 +1738,7 @@ fn is_error_address(answer: &Value) -> bool {
         .is_some_and(|href| href.starts_with("chrome-error:"))
 }
 
-async fn heal_page(link: &Link, target: &str) -> Result<(), String> {
+async fn heal_page(link: &Link, target: &str, forget: bool) -> Result<(), String> {
     let known = link
         .state
         .lock()
@@ -1618,9 +1774,12 @@ async fn heal_page(link: &Link, target: &str) -> Result<(), String> {
     // the workers can only go from a teams document. Teams' own pages are served by the
     // broken worker (ERR_FAILED, the webview error page has no origin), robots.txt is
     // outside its scope and loads always. Tried by hand on the phone, so it works
-    link.state.lock().expect("gateway state").heal_until = Some(Instant::now() + HEAL_HOLD);
-    let healed = heal_without_worker(link, &session, target, plan).await;
-    link.state.lock().expect("gateway state").heal_until = None;
+    link.state
+        .lock()
+        .expect("gateway state")
+        .heal_started(Instant::now());
+    let healed = heal_without_worker(link, &session, target, plan, forget).await;
+    link.state.lock().expect("gateway state").heal_done();
     healed
 }
 
@@ -1629,10 +1788,22 @@ async fn heal_without_worker(
     session: &str,
     target: &str,
     plan: Option<Arc<Plan>>,
+    forget: bool,
 ) -> Result<(), String> {
     let session = session.to_owned();
-    if let Err(error) = open_worker_free(link, &session).await {
+    let outside = open_worker_free(link, &session).await;
+    if let Err(error) = &outside {
         log::warn!("gateway: teams page outside the worker not reached: {error}");
+    }
+    // only from robots.txt: on a error page the storage is not teams' own
+    if forget {
+        match outside {
+            Ok(()) => match forget_sign_in(link, &session).await {
+                Ok(removed) => log::info!("gateway: {removed} dead teams sign-in entries removed"),
+                Err(error) => log::warn!("gateway: teams sign-in entries not removed: {error}"),
+            },
+            Err(_) => log::warn!("gateway: teams sign-in entries not removed, not on robots.txt"),
+        }
     }
     match link
         .call_in(
