@@ -1286,6 +1286,7 @@ auth:
     sign_in_phone_working: Getting the sign-in ready on the gateway…
     sign_in_phone_asked: Sign-in asked on the gateway. Open the Microsoft notification of the kopermail-gateway app and sign in.
     sign_in_phone_failed: "The gateway was not reached. Check that the kopermail-gateway app runs, then press Sign in again."
+    sign_in_phone_open: "Teams on the phone did not go to the Microsoft sign-in. Open the kopermail-gateway app, sign in to Teams there, or press Sign in again."
     back_to_org: "Back to %{name}"
     personal_account_unsupported: Personal Microsoft accounts are not supported yet. Sign in with a work or school account. The app checks again once a minute.
     live_unavailable: Live updates unavailable

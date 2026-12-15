@@ -160,6 +160,16 @@ const DESKTOP_SCRIPT: &str = r#"(() => {
   // like a popup blocker does
   if (teams) {
     try { window.open = () => null; } catch (e) {}
+    // teams' service worker runs without this script and without the desktop agent of the
+    // page, its fetches go out as the phone and teams refuses them: the webview showed
+    // net::ERR_FAILED in stead of teams. Teams works without a worker, so none is made
+    try {
+      ServiceWorkerContainer.prototype.register = () =>
+        Promise.reject(new DOMException("no service worker in the gateway", "SecurityError"));
+      navigator.serviceWorker.getRegistrations()
+        .then((all) => all.forEach((one) => one.unregister()))
+        .catch(() => {});
+    } catch (e) {}
   }
   fake(Navigator.prototype, "userAgent", agent);
   fake(Navigator.prototype, "appVersion", agent.slice("Mozilla/".length));
@@ -239,6 +249,8 @@ mod tests {
         );
         assert!(script.contains("const major = \"160\"") && !script.contains("{MAJOR}"));
         assert!(script.contains("\"16.0.0\"") && !script.contains("{ANDROID"));
+        // the worker would fetch as the phone, teams refused it with net::ERR_FAILED
+        assert!(script.contains("ServiceWorkerContainer.prototype.register"));
     }
 
     #[test]

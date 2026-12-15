@@ -1264,6 +1264,7 @@ auth:
     sign_in_phone_working: Préparation de la connexion sur le gateway…
     sign_in_phone_asked: "Connexion demandée sur le gateway. Ouvrez la notification Microsoft de l'app kopermail-gateway et connectez-vous."
     sign_in_phone_failed: "Le gateway n'a pas été joint. Vérifiez que l'app kopermail-gateway fonctionne, puis appuyez à nouveau sur Se connecter."
+    sign_in_phone_open: "Teams sur le téléphone n'est pas passé à la connexion Microsoft. Ouvrez l'app kopermail-gateway et connectez-vous à Teams, ou appuyez à nouveau sur Se connecter."
     back_to_org: "Retour à %{name}"
     personal_account_unsupported: "Les comptes Microsoft personnels ne sont pas encore pris en charge. Connectez-vous avec un compte professionnel ou scolaire. L'application vérifie à nouveau une fois par minute."
     live_unavailable: Mises à jour en direct indisponibles
