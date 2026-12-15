@@ -11,7 +11,7 @@
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index) || '';
       if (/^tmp\.auth\.v1\..+\.UserAuthState\.UserAuthState$/.test(key)
-        && (localStorage.getItem(key) || '').includes('"LoginError"')) return true;
+        && /"(LoginError|InteractionRequired)"/.test(localStorage.getItem(key) || '')) return true;
     }
     return false;
   };
@@ -74,7 +74,10 @@
     // in. With every refresh token expired as well, only a sign-in brings the session back: say so
     // as Microsoft would, so the app opens the sign-in instead of waiting for a token. A guest org
     // shares the home account's tokens, so its sessions leave this to the home one.
-    if (!token && !tenant && !refreshTokens.length && ownRefreshTokens.length && teamsAsksForSignIn()) {
+    // With InteractionRequired teams web already removed the refresh token itself, so none is left
+    // at all. That only counts when every sealed entry was opened, else it can be in a closed one.
+    const sawAllTokens = ownRefreshTokens.length > 0 || opened === sealed.length;
+    if (!token && !tenant && !refreshTokens.length && sawAllTokens && teamsAsksForSignIn()) {
       refreshError = 'interaction_required: Teams web asks to sign in again';
     }
     // An earlier refusal (e.g. MFA) is what the app acts on, so a later error does not replace it.

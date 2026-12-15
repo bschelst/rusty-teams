@@ -467,9 +467,15 @@ impl NativeTrouter {
         let token = match self.token().await {
             Ok(token) => token,
             Err(error) => {
+                // the text is cut, the reason can fall off: a refusal has its own code
+                let code = if error.refresh_refused() {
+                    super::event::TOKEN_REFUSED
+                } else {
+                    "token_failed"
+                };
                 self.forward(&status_payload(
                     "disconnected",
-                    &format!("token_failed: {}", short(&error.to_string())),
+                    &format!("{code}: {}", short(&error.to_string())),
                 ));
                 return Err(None);
             }

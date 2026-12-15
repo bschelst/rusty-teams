@@ -662,6 +662,16 @@ async fn realtime_loop(
                                     status.kind, status.detail
                                 ));
                             }
+                            // The login can run out while live updates are on, not only at the start.
+                            if status.kind == StatusKind::Connected {
+                                if live_refused.swap(false, Ordering::SeqCst) {
+                                    let _ = nudge.send(());
+                                }
+                            } else if session.tenant().is_none() && status.needs_sign_in() {
+                                live_refused.store(true, Ordering::SeqCst);
+                                let _ = events
+                                    .send(BackendEvent::Connection(ConnectionState::LoginRequired));
+                            }
                             let _ = events.send(BackendEvent::Live(live_state_for(status.kind)));
                             if let Some(signal) = link_signal_for(status.kind) {
                                 let _ = link.send(signal);
