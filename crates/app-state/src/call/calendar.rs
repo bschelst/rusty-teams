@@ -8,7 +8,6 @@ use super::agenda::demo_events;
 use super::list::HistoryFilter;
 use crate::app_state::{AppEvent, AppState, Selection, selection_for};
 
-const NO_MEETING_CHAT_NOTICE: &str = "This meeting chat is not available";
 static DEMO_ANCHOR: OnceLock<DateTime<Utc>> = OnceLock::new();
 
 pub(crate) fn demo_anchor() -> DateTime<Utc> {
@@ -24,6 +23,7 @@ impl AppState {
             return;
         }
         self.calendar_events = events;
+        self.meeting_toasts.recheck();
         self.calls_list.invalidate();
         cx.emit(AppEvent::CallHistory);
         cx.notify();
@@ -87,7 +87,11 @@ impl AppState {
         };
         match selection_for(&self.sidebar, thread_id) {
             Some(selection @ Selection::Chat(_)) => self.select(selection, cx),
-            _ => self.raise_notice(NO_MEETING_CHAT_NOTICE.to_owned(), None, cx),
+            _ => self.raise_notice(
+                app_base::ui_locale::tr("calls.notice.no_meeting_chat"),
+                None,
+                cx,
+            ),
         }
     }
 }

@@ -44,7 +44,6 @@ const MAX_PRESENCE_FIELD: usize = 128;
 const MAX_SENDER_NAME: usize = 256;
 const MAX_RESOURCE_TYPE: usize = 64;
 const MAX_LOSS_DETAIL: usize = 200;
-const TOKEN_BODY: &str = "return token;";
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -312,6 +311,12 @@ struct PendingReply {
     deadline: tokio::time::Instant,
 }
 
+enum ConnectStop {
+    Retry,
+    AuthRefused,
+    Stopped(Option<oneshot::Sender<()>>),
+}
+
 enum Ended {
     Stopped(Option<oneshot::Sender<()>>),
     Lost {
@@ -388,21 +393,14 @@ impl NativeTrouter {
     }
 
     pub(super) async fn token(&mut self) -> session::Result<String> {
-        let value = self
+        // Held in Rust like the registrar's token for the same scope, so a reconnect or a
+        // restarted start does not run another lookup in the tab.
+        let token = self
             .session
-            .run_with_token(
-                App::Teams,
-                &ic3_scope(),
-                TOKEN_BODY,
-                &json!({}),
-                self.force_refresh,
-            )
+            .access_token(App::Teams, &ic3_scope(), self.force_refresh)
             .await?;
         self.force_refresh = false;
-        value
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| session::Error::Cdp("token lookup gave no text".into()))
+        Ok(token)
     }
 
     pub(super) async fn run(mut self, mut stop: oneshot::Receiver<oneshot::Sender<()>>) {
@@ -410,12 +408,13 @@ impl NativeTrouter {
         loop {
             let connected = tokio::select! {
                 connected = self.connect() => connected,
-                done = &mut stop => Err(done.ok()),
+                done = &mut stop => Err(ConnectStop::Stopped(done.ok())),
             };
             let ended = match connected {
                 Ok(connection) => self.drive(connection, &mut stop).await,
-                Err(Some(done)) => Ended::Stopped(Some(done)),
-                Err(None) => Ended::Lost {
+                Err(ConnectStop::Stopped(done)) => Ended::Stopped(done),
+                Err(ConnectStop::AuthRefused) => return,
+                Err(ConnectStop::Retry) => Ended::Lost {
                     was_ready: false,
                     reason: "not_connected",
                 },
@@ -463,21 +462,21 @@ impl NativeTrouter {
         }
     }
 
-    async fn connect(&mut self) -> Result<Connection, Option<oneshot::Sender<()>>> {
+    async fn connect(&mut self) -> Result<Connection, ConnectStop> {
         let token = match self.token().await {
             Ok(token) => token,
             Err(error) => {
-                // the text is cut, the reason can fall off: a refusal has its own code
-                let code = if error.refresh_refused() {
-                    super::event::TOKEN_REFUSED
-                } else {
-                    "token_failed"
-                };
+                let auth_refused =
+                    error.refresh_refused() || matches!(error, session::Error::LoginRequired(_));
                 self.forward(&status_payload(
                     "disconnected",
-                    &format!("{code}: {}", short(&error.to_string())),
+                    &format!("token_failed: {}", short(&error.to_string())),
                 ));
-                return Err(None);
+                return Err(if auth_refused {
+                    ConnectStop::AuthRefused
+                } else {
+                    ConnectStop::Retry
+                });
             }
         };
         session::ensure_crypto_provider();
@@ -494,11 +493,11 @@ impl NativeTrouter {
                     "disconnected",
                     &format!("connect_failed: {}", short(&error.to_string())),
                 ));
-                return Err(None);
+                return Err(ConnectStop::Retry);
             }
             Err(_) => {
                 self.forward(&status_payload("disconnected", "connect_failed: timed out"));
-                return Err(None);
+                return Err(ConnectStop::Retry);
             }
         };
         Ok(Connection {

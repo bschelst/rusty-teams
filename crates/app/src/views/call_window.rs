@@ -8,7 +8,7 @@ use super::call_end_view::render_call_end;
 use super::call_pop_out::zoom_listener;
 use super::call_stage::{StageMode, render_stage_overlay, share_stage_size_changed};
 use super::call_view::render_call_view;
-use super::conversation::{ConversationView, hosted_conversation};
+use super::conversation::{CallChat, ConversationView, hosted_conversation};
 use super::image_viewer_host::ImageViewerHost;
 use super::prejoin_view::PrejoinView;
 use super::shortcuts::{
@@ -16,15 +16,15 @@ use super::shortcuts::{
     ToggleCallShare, ZoomShareIn, ZoomShareOut, ZoomShareReset,
 };
 use super::title_bar::{TITLE_BAR_HEIGHT, app_icon_image};
-use crate::app_state::{AppState, Selection};
+use crate::app_state::AppState;
 use crate::call::ZoomStep;
+use crate::i18n::tr;
 use crate::theme;
 use crate::window_corners::WindowCorners as _;
 
 pub const CALL_WINDOW_TAG: &str = "call-window";
 pub const CALL_WINDOW_SIZE: (f32, f32) = (1180., 760.);
 pub const CALL_WINDOW_MIN_SIZE: (f32, f32) = (560., 420.);
-const FALLBACK_TITLE: &str = "Call";
 const KEY_CONTEXT: &str = "CallWindow";
 const APP_ICON_SIZE: f32 = 18.;
 
@@ -40,14 +40,14 @@ pub fn call_window_title(state: &AppState) -> String {
                 .map(|pending| pending.join.title.clone())
         })
         .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| FALLBACK_TITLE.to_owned())
+        .unwrap_or_else(|| tr("common.call"))
 }
 
 /// The meeting window: like Teams, a call or meeting runs in its own window and the main window stays free for chats.
 pub struct CallWindowView {
     app: Entity<AppState>,
     focus: FocusHandle,
-    call_chat: Option<(String, Entity<ConversationView>)>,
+    call_chat: Option<(CallChat, Entity<ConversationView>)>,
     image_viewer: Entity<ImageViewerHost>,
     prejoin: Option<Entity<PrejoinView>>,
     fullscreen: bool,
@@ -102,18 +102,12 @@ impl CallWindowView {
         }
     }
 
-    fn sync_call_chat(
-        &mut self,
-        thread: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match (thread, &self.call_chat) {
+    fn sync_call_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (CallChat::from_state(self.app.read(cx)), &self.call_chat) {
             (Some(wanted), Some((open, _))) if &wanted == open => {}
             (Some(wanted), _) => {
-                let selection = Selection::Chat(wanted.clone());
                 let app = self.app.clone();
-                let view = cx.new(|cx| ConversationView::pinned_to(app, selection, window, cx));
+                let view = cx.new(|cx| ConversationView::for_call(app, &wanted, window, cx));
                 self.call_chat = Some((wanted, view));
             }
             (None, _) => self.call_chat = None,
@@ -250,8 +244,7 @@ impl Focusable for CallWindowView {
 impl Render for CallWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refit_share_stage_for_layout(window, cx);
-        let chat_thread = self.app.read(cx).call_chat_thread();
-        self.sync_call_chat(chat_thread, window, cx);
+        self.sync_call_chat(window, cx);
         self.sync_prejoin(window, cx);
         let state = self.app.read(cx);
         let fullscreen = state.call_fullscreen();

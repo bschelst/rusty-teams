@@ -32,9 +32,10 @@ const OWN_CRATE_PREFIXES: [&str; 12] = [
     "gateway_client",
 ];
 
-const WEBRTC_KEPT_MARKERS: [&str; 6] = [
+const WEBRTC_KEPT_MARKERS: [&str; 7] = [
     "MFH264",
     "AdmProxy",
+    "MacOutputFormatWatcher",
     "audio_device",
     "core_audio",
     "WebRtcVoiceEngine",

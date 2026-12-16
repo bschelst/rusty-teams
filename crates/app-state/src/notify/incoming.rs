@@ -8,7 +8,6 @@ use super::rules::{ChannelSignals, ChatKind, ChatSignals, Incoming, Preview};
 use crate::app_state::chat_title;
 
 const RECENT_WINDOW: usize = 20;
-const FILE_FALLBACK: &str = "File";
 const LATE_ARRIVALS_KEPT: usize = 500;
 
 #[derive(Default)]
@@ -41,6 +40,9 @@ impl LateArrivals {
 pub struct IncomingTracker {
     started: DateTime<Utc>,
     watermarks: HashMap<String, DateTime<Utc>>,
+    /// My user ids in the account's other loaded orgs. A chat that a guest org lists can carry
+    /// what I wrote under my home id, and the other way round.
+    own_elsewhere: Vec<String>,
 }
 
 impl IncomingTracker {
@@ -48,7 +50,12 @@ impl IncomingTracker {
         IncomingTracker {
             started,
             watermarks: HashMap::new(),
+            own_elsewhere: Vec::new(),
         }
+    }
+
+    pub fn set_own_elsewhere(&mut self, user_ids: Vec<String>) {
+        self.own_elsewhere = user_ids;
     }
 
     pub fn collect(
@@ -77,7 +84,7 @@ impl IncomingTracker {
         my_user_id: Option<&str>,
     ) -> Vec<Incoming> {
         let mut incoming = Vec::new();
-        let newest_own = newest_own_message(&records, my_user_id);
+        let newest_own = newest_own_message(&records, my_user_id, &self.own_elsewhere);
         for record in records {
             let watermark = self
                 .watermarks
@@ -92,8 +99,14 @@ impl IncomingTracker {
                 .insert(record.conversation_id.clone(), record.created_at);
             if record.deleted
                 || record.call_event_json.is_some()
-                || is_own(&record, my_user_id)
-                || seen_elsewhere(&record, sidebar, my_user_id, &newest_own)
+                || is_own(&record, my_user_id, &self.own_elsewhere)
+                || seen_elsewhere(
+                    &record,
+                    sidebar,
+                    my_user_id,
+                    &self.own_elsewhere,
+                    &newest_own,
+                )
             {
                 continue;
             }
@@ -105,8 +118,10 @@ impl IncomingTracker {
     }
 }
 
-fn is_own(record: &MessageRecord, my_user_id: Option<&str>) -> bool {
-    matches!((record.sender_id.as_deref(), my_user_id), (Some(sender), Some(me)) if sender == me)
+fn is_own(record: &MessageRecord, my_user_id: Option<&str>, own_elsewhere: &[String]) -> bool {
+    record.sender_id.as_deref().is_some_and(|sender| {
+        my_user_id == Some(sender) || own_elsewhere.iter().any(|mine| mine == sender)
+    })
 }
 
 /// Teams' "Mute until I join or send a message": a message of mine anywhere in the cached
@@ -127,9 +142,13 @@ fn took_part(store: &Store, conversation_id: &str, my_user_id: Option<&str>) -> 
 fn newest_own_message(
     records: &[MessageRecord],
     my_user_id: Option<&str>,
+    own_elsewhere: &[String],
 ) -> HashMap<String, DateTime<Utc>> {
     let mut newest = HashMap::new();
-    for record in records.iter().filter(|record| is_own(record, my_user_id)) {
+    for record in records
+        .iter()
+        .filter(|record| is_own(record, my_user_id, own_elsewhere))
+    {
         let entry = newest
             .entry(record.conversation_id.clone())
             .or_insert(record.created_at);
@@ -142,6 +161,7 @@ fn seen_elsewhere(
     record: &MessageRecord,
     sidebar: &Sidebar,
     my_user_id: Option<&str>,
+    own_elsewhere: &[String],
     newest_own: &HashMap<String, DateTime<Utc>>,
 ) -> bool {
     let read_on_another_device = sidebar
@@ -153,16 +173,19 @@ fn seen_elsewhere(
     let answered_later = newest_own
         .get(&record.conversation_id)
         .is_some_and(|own_at| *own_at >= record.created_at);
-    read_on_another_device || answered_later || reacted_by_me(record, my_user_id)
+    read_on_another_device || answered_later || reacted_by_me(record, my_user_id, own_elsewhere)
 }
 
-fn reacted_by_me(record: &MessageRecord, my_user_id: Option<&str>) -> bool {
-    let Some(me) = my_user_id else {
-        return false;
-    };
-    teams_core::reactions(record)
-        .iter()
-        .any(|reaction| reaction.user_id.as_deref() == Some(me))
+fn reacted_by_me(
+    record: &MessageRecord,
+    my_user_id: Option<&str>,
+    own_elsewhere: &[String],
+) -> bool {
+    teams_core::reactions(record).iter().any(|reaction| {
+        reaction.user_id.as_deref().is_some_and(|user_id| {
+            my_user_id == Some(user_id) || own_elsewhere.iter().any(|mine| mine == user_id)
+        })
+    })
 }
 
 pub fn build_incoming(
@@ -323,7 +346,7 @@ pub fn preview_of(record: &MessageRecord) -> Preview {
     let file_name = teams_core::attachments(record)
         .into_iter()
         .find_map(|attachment| attachment.name);
-    Preview::Text(file_name.unwrap_or_else(|| FILE_FALLBACK.to_owned()))
+    Preview::Text(file_name.unwrap_or_else(|| app_base::ui_locale::tr("state.notify.file")))
 }
 
 #[cfg(test)]
@@ -578,6 +601,47 @@ mod tests {
     }
 
     #[test]
+    fn what_i_wrote_under_my_id_in_another_org_is_skipped() {
+        let start = Utc::now();
+        let store = Store::open_in_memory().unwrap();
+        let theirs = record("group", "them", start + Duration::seconds(5), "hello");
+        let own = record(
+            "group",
+            "me-at-home",
+            start + Duration::seconds(6),
+            "answer",
+        );
+        let later = record("group", "them", start + Duration::seconds(7), "thanks");
+
+        let mut unaware = IncomingTracker::new(start);
+        let found = unaware.fresh(
+            vec![theirs.clone(), own.clone(), later.clone()],
+            &store,
+            &sidebar(),
+            Some("me-as-guest"),
+        );
+        assert_eq!(found.len(), 3);
+
+        let mut tracker = IncomingTracker::new(start);
+        tracker.set_own_elsewhere(vec!["me-at-home".to_owned()]);
+        let found = tracker.fresh(
+            vec![theirs, own, later.clone()],
+            &store,
+            &sidebar(),
+            Some("me-as-guest"),
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].message_id, later.message_id);
+
+        let mut reacted = record("direct", "them", start + Duration::seconds(8), "link");
+        reacted.reactions_json =
+            r#"[{"reaction_type":"👍","user_id":"me-at-home","user_name":null,"created_at":null}]"#
+                .into();
+        let found = tracker.fresh(vec![reacted], &store, &sidebar(), Some("me-as-guest"));
+        assert!(found.is_empty());
+    }
+
+    #[test]
     fn message_first_stored_by_my_reaction_from_the_phone_is_skipped() {
         let start = Utc::now();
         let mut tracker = IncomingTracker::new(start);
@@ -731,7 +795,10 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(found.preview, Preview::Text(FILE_FALLBACK.into()));
+        assert_eq!(
+            found.preview,
+            Preview::Text(app_base::ui_locale::tr("state.notify.file"))
+        );
     }
 
     #[test]

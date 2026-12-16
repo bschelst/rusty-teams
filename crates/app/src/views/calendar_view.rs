@@ -47,6 +47,7 @@ const NOW_ELSEWHERE_OPACITY: f32 = 0.4;
 pub const CALENDAR_HEADER_TAG: &str = "shell/islands/calendar/header";
 pub const CALENDAR_DAY_HEADERS_TAG: &str = "shell/islands/calendar/day-headers";
 pub const CALENDAR_NEW_MEETING_TAG: &str = "shell/islands/calendar/header/new-meeting";
+pub const CALENDAR_SPAN_BUTTON_TAG: &str = "shell/islands/calendar/header/span";
 pub const COMPACT_HEADER_WIDTH: f32 = 960.;
 /// Header widths below which button labels give way to icons (German labels are longest).
 const SECONDARY_LABELS_WIDTH: f32 = 1080.;
@@ -591,10 +592,19 @@ impl CalendarView {
             )))
             .child(
                 Button::new("calendar-span")
+                    .debug_selector(|| CALENDAR_SPAN_BUTTON_TAG.into())
                     .small()
                     .ghost()
                     .icon(IconName::LayoutGrid)
-                    .when(labels.primary, |button| button.label(span.label()))
+                    .map(|button| {
+                        if labels.primary {
+                            button.label(span.label())
+                        } else {
+                            // An icon-only button is a square, which cuts the arrow off.
+                            // It gets the width and padding it has with a label.
+                            button.w_auto().px_2()
+                        }
+                    })
                     .dropdown_caret(true)
                     .dropdown_menu(move |menu, _, _| {
                         CalendarSpan::ALL.iter().fold(menu, |menu, &choice| {
@@ -1220,7 +1230,10 @@ pub(super) fn event_menu(
                 }),
         );
     }
-    if event.response == ResponseType::Organizer || event.organizer_name.is_none() {
+    if event.source.is_read_only()
+        || event.response == ResponseType::Organizer
+        || event.organizer_name.is_none()
+    {
         return menu;
     }
     rsvp_menu(
@@ -1293,15 +1306,24 @@ fn event_title(event: &CalendarEvent) -> String {
     }
 }
 
-fn source_label(event: &CalendarEvent) -> String {
+/// What follows the subject: nothing for the default Outlook calendar, the calendar's name for
+/// another Outlook calendar, otherwise the sources ("Google", "Outlook+Google").
+pub(crate) fn source_label(event: &CalendarEvent) -> String {
     let mut sources = event.sources.clone();
     if sources.is_empty() {
         sources.push(event.source);
+    }
+    // A group copy of a meeting already in the default calendar adds nothing to say.
+    if sources.contains(&chatsvc::CalendarSource::Outlook) {
+        sources.retain(|source| *source != chatsvc::CalendarSource::OutlookOther);
     }
     sources.sort_by_key(|source| source.label());
     sources.dedup();
     if sources.len() == 1 && sources[0] == chatsvc::CalendarSource::Outlook {
         return String::new();
+    }
+    if sources.len() == 1 && sources[0] == chatsvc::CalendarSource::OutlookOther {
+        return event.calendar_name.clone().unwrap_or_default();
     }
     sources
         .iter()
@@ -1338,13 +1360,17 @@ impl Render for CalendarView {
         let accounts = state.calendar_accounts();
         let colors: Vec<Hsla> = events
             .iter()
-            .map(|event| theme::calendar_color(calendar_index(event, &accounts)))
+            .map(|event| {
+                crate::call::calendar_settings::category_preset(event, &state.category_presets)
+                    .and_then(theme::category_color)
+                    .unwrap_or_else(|| theme::calendar_color(calendar_index(event, &accounts)))
+            })
             .collect();
         let work_minutes = state.calendar_prefs.work_hours.minute_range();
         let show_picker = !compact && !state.calendar_prefs.pane_hidden;
         // Width left for the header: window minus rail, island gaps and the pane.
         let header_width = window_width
-            - app_ui_kit::layout::RAIL_WIDTH
+            - app_ui_kit::layout::rail_space(window_width)
             - 2. * app_ui_kit::layout::ISLAND_GAP
             - if show_picker {
                 calendar_picker::PICKER_WIDTH
@@ -1408,7 +1434,25 @@ impl Render for CalendarView {
 
 #[cfg(test)]
 mod tests {
-    use super::header_labels;
+    use super::{header_labels, source_label};
+    use chatsvc::{CalendarEvent, CalendarSource};
+
+    #[test]
+    fn another_outlook_calendar_shows_its_name_unless_the_default_has_the_meeting() {
+        let mut event = CalendarEvent {
+            source: CalendarSource::OutlookOther,
+            sources: vec![CalendarSource::OutlookOther],
+            calendar_name: Some("Holidays".into()),
+            ..CalendarEvent::default()
+        };
+        assert_eq!(source_label(&event), "Holidays");
+        // The group copy of a meeting in the default calendar.
+        event.source = CalendarSource::Outlook;
+        event.sources = vec![CalendarSource::Outlook, CalendarSource::OutlookOther];
+        assert_eq!(source_label(&event), "");
+        event.sources = vec![CalendarSource::Google, CalendarSource::Outlook];
+        assert_eq!(source_label(&event), "Google+Outlook");
+    }
 
     #[test]
     fn header_buttons_drop_their_text_as_the_header_narrows() {

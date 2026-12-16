@@ -18,8 +18,8 @@ pub enum AudioChoice {
 impl AudioChoice {
     pub fn label(self) -> &'static str {
         match self {
-            AudioChoice::Computer => "Computer audio",
-            AudioChoice::NoAudio => "Don't use audio",
+            AudioChoice::Computer => app_call_model::i18n::tr_static("calls.model.audio_computer"),
+            AudioChoice::NoAudio => app_call_model::i18n::tr_static("calls.model.audio_none"),
         }
     }
 }
@@ -107,6 +107,14 @@ pub struct PendingJoin {
 
 impl AppState {
     pub(super) fn stage_meeting_join(&mut self, join: MeetingJoin, cx: &mut Context<Self>) {
+        if self.call_elsewhere {
+            self.raise_notice(
+                app_base::ui_locale::tr("calls.notice.call_elsewhere"),
+                None,
+                cx,
+            );
+            return;
+        }
         if self.call.is_some() {
             self.show_call(true, cx);
             return;

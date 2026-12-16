@@ -32,6 +32,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+use crate::i18n::tr_with;
 #[cfg(test)]
 use arboard as _;
 
@@ -283,8 +284,8 @@ impl Composer {
         let Some(text) = item.text() else {
             return false;
         };
-        if text.contains([OBJECT_MARK, TABLE_MARK]) {
-            let cleaned = text.replace([OBJECT_MARK, TABLE_MARK], "");
+        if text.contains([OBJECT_MARK, TABLE_MARK, CUSTOM_EMOJI_MARK]) {
+            let cleaned = text.replace([OBJECT_MARK, TABLE_MARK, CUSTOM_EMOJI_MARK], "");
             self.input
                 .update(cx, |state, cx| state.replace(cleaned, window, cx));
             return true;
@@ -394,7 +395,10 @@ impl Composer {
                             .spawn(async move { prepare_fetched_image(bytes, destination) })
                             .await
                     }
-                    None => Err(format!("Could not paste {}.", pasted_image_name())),
+                    None => Err(tr_with(
+                        "composer.upload.paste_failed",
+                        &[("name", &pasted_image_name())],
+                    )),
                 };
                 this.update_in(cx, |this, window, cx| {
                     this.finish_reading(id, loaded, window, cx)

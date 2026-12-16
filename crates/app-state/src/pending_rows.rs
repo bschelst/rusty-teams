@@ -2,7 +2,7 @@ use chrono::{DateTime, Local, Utc};
 use teams_core::{FileCard, QuoteInfo};
 
 use crate::outgoing::{Outgoing, OutgoingImage};
-use crate::render::{Block, layout_blocks};
+use crate::render::{Block, layout_message_blocks};
 use crate::rows::{Delivery, LocalImage, MessageRow, Receipt, Series};
 
 fn pending_blocks(outgoing: &Outgoing) -> Vec<Block> {
@@ -17,7 +17,7 @@ fn pending_blocks(outgoing: &Outgoing) -> Vec<Block> {
         return Vec::new();
     }
     let html = quote.unwrap_or_default() + &outgoing.html();
-    layout_blocks(&teams_core::html_to_spans(&html))
+    layout_message_blocks(&teams_core::html_to_spans(&html))
 }
 
 pub fn pending_row(
@@ -31,7 +31,7 @@ pub fn pending_row(
     MessageRow {
         key,
         conversation_id,
-        author: "You".to_owned(),
+        author: app_base::ui_locale::tr("common.you"),
         sender_id: my_user_id,
         application_id: None,
         created_at,

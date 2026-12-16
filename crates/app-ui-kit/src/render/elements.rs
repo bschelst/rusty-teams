@@ -12,6 +12,7 @@ use super::syntax::{self, Token};
 use crate::widgets::symbol;
 use app_base::emoji::fluent;
 use app_base::theme;
+use app_base::ui_locale::tr;
 use teams_core::Align;
 
 const LIST_GAP: f32 = 2.;
@@ -36,23 +37,47 @@ pub const CODE_BODY_TAG: &str = "message/code-block-body";
 pub const CODE_LINES_TAG: &str = "message/code-block-lines";
 
 pub fn render_blocks(blocks: &[Block], id: &str, own: bool, cx: &App) -> AnyElement {
-    render_block_list(blocks, id, own, 0, cx)
+    render_blocks_with_images(blocks, id, own, cx, &|_, _| None)
 }
 
-fn render_block_list(blocks: &[Block], id: &str, own: bool, depth: usize, cx: &App) -> AnyElement {
+type ImageView<'a> = dyn Fn(&str, &str) -> Option<AnyElement> + 'a;
+
+pub fn render_blocks_with_images(
+    blocks: &[Block],
+    id: &str,
+    own: bool,
+    cx: &App,
+    image: &ImageView<'_>,
+) -> AnyElement {
+    render_block_list(blocks, id, own, 0, 6., cx, image)
+}
+
+fn render_block_list(
+    blocks: &[Block],
+    id: &str,
+    own: bool,
+    depth: usize,
+    gap: f32,
+    cx: &App,
+    image: &ImageView<'_>,
+) -> AnyElement {
     v_flex()
         .w_full()
-        .gap(px(6.))
-        .children(
-            blocks
-                .iter()
-                .enumerate()
-                .map(|(index, block)| render_block(block, format!("{id}-{index}"), own, depth, cx)),
-        )
+        .gap(px(gap))
+        .children(blocks.iter().enumerate().map(|(index, block)| {
+            render_block(block, format!("{id}-{index}"), own, depth, cx, image)
+        }))
         .into_any_element()
 }
 
-fn render_block(block: &Block, id: String, own: bool, depth: usize, cx: &App) -> AnyElement {
+fn render_block(
+    block: &Block,
+    id: String,
+    own: bool,
+    depth: usize,
+    cx: &App,
+    image: &ImageView<'_>,
+) -> AnyElement {
     match block {
         Block::Paragraph(inline) => render_inline(inline, id, own, cx),
         Block::Heading { level, inline } => div()
@@ -87,7 +112,7 @@ fn render_block(block: &Block, id: String, own: bool, depth: usize, cx: &App) ->
             .bg(theme::quote_fill())
             .text_size(px(12.5))
             .text_color(theme::text_muted())
-            .child(render_block_list(children, &id, own, depth, cx))
+            .child(render_block_list(children, &id, own, depth, 6., cx, image))
             .into_any_element(),
         Block::Quote(children) => div()
             .w_full()
@@ -98,19 +123,29 @@ fn render_block(block: &Block, id: String, own: bool, depth: usize, cx: &App) ->
             .rounded_r(px(4.))
             .bg(theme::quote_fill())
             .text_color(theme::text_soft())
-            .child(render_block_list(children, &id, own, depth, cx))
+            .child(render_block_list(children, &id, own, depth, 6., cx, image))
             .into_any_element(),
         Block::Indent { level, children } => div()
             .w_full()
             .pl(px(f32::from(*level) * INDENT_STEP))
-            .child(render_block_list(children, &id, own, depth, cx))
+            .child(render_block_list(children, &id, own, depth, 6., cx, image))
             .into_any_element(),
         Block::List {
             ordered,
             start,
             items,
-        } => render_list(*ordered, *start, items, &id, own, depth, cx),
-        Block::Image { .. } => div().into_any_element(),
+        } => render_list(*ordered, *start, items, own, depth, |index, item| {
+            render_block_list(
+                item,
+                &format!("{id}-{index}"),
+                own,
+                depth + 1,
+                LIST_GAP,
+                cx,
+                image,
+            )
+        }),
+        Block::Image { url } => image(url, &id).unwrap_or_else(|| div().into_any_element()),
         Block::Table { header, rows } => render_table(*header, rows, &id, own, cx, &|_| None),
         Block::Rule => div()
             .w_full()
@@ -421,7 +456,12 @@ fn code_header(language: &str, code: &str, id: &str, own: bool) -> Div {
                 .cursor_pointer()
                 .hover(|button| button.bg(theme::inline_code_fill(false)))
                 .tooltip(move |window, cx| {
-                    Tooltip::new(if copied { "Copied" } else { "Copy" }).build(window, cx)
+                    Tooltip::new(if copied {
+                        tr("common.copied")
+                    } else {
+                        tr("common.copy")
+                    })
+                    .build(window, cx)
                 })
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
@@ -513,10 +553,9 @@ fn render_list(
     ordered: bool,
     start: u32,
     items: &[Vec<Block>],
-    id: &str,
     own: bool,
     depth: usize,
-    cx: &App,
+    render_item: impl Fn(usize, &[Block]) -> AnyElement,
 ) -> AnyElement {
     let last_number = start as usize + items.len().saturating_sub(1);
     let marker_width = if ordered && last_number >= 10 {
@@ -549,27 +588,8 @@ fn render_list(
                         .text_color(marker_color)
                         .child(marker),
                 )
-                .child(div().flex_1().min_w_0().child(render_list_item(
-                    item,
-                    &format!("{id}-{index}"),
-                    own,
-                    depth + 1,
-                    cx,
-                )))
+                .child(div().flex_1().min_w_0().child(render_item(index, item)))
         }))
-        .into_any_element()
-}
-
-fn render_list_item(blocks: &[Block], id: &str, own: bool, depth: usize, cx: &App) -> AnyElement {
-    v_flex()
-        .w_full()
-        .gap(px(LIST_GAP))
-        .children(
-            blocks
-                .iter()
-                .enumerate()
-                .map(|(index, block)| render_block(block, format!("{id}-{index}"), own, depth, cx)),
-        )
         .into_any_element()
 }
 
@@ -832,9 +852,10 @@ fn column_widths(
 /// The longest line and the longest piece the line wrapper keeps whole, by the rule of GPUI's
 /// `LineLayout::compute_wrap_boundaries`: a line may break before a word character that follows
 /// a space, and before any other character but a space, never before the first character that
-/// is not a space. So `-` and no-break spaces stay inside a word, a break comes before `/`, `?`
-/// and each CJK character, and the spaces after a word count with it. Rounded up by a pixel so
-/// a measured line never wraps by a rounding error.
+/// is not a space, never right after a no-break space, a narrow no-break space or a
+/// non-breaking hyphen. So `-` and no-break spaces stay inside a word, a break comes before
+/// `/`, `?` and each CJK character, and the spaces after a word count with it. Rounded up by a
+/// pixel so a measured line never wraps by a rounding error.
 fn line_and_word_width(advances: &[(char, f32)]) -> (f32, f32) {
     let (mut line, mut piece, mut longest_line, mut longest_piece) = (0., 0., 0f32, 0f32);
     let (mut previous, mut started) = ('\n', false);
@@ -846,7 +867,9 @@ fn line_and_word_width(advances: &[(char, f32)]) -> (f32, f32) {
             continue;
         }
         line += advance;
-        let breaks = started && ch != ' ' && (!is_word_char(ch) || previous == ' ');
+        let breaks = started
+            && ch != ' '
+            && ((!is_word_char(ch) && !is_glue_char(previous)) || previous == ' ');
         if breaks {
             longest_piece = longest_piece.max(piece);
             piece = 0.;
@@ -890,9 +913,15 @@ fn is_word_char(c: char) -> bool {
                 | ':'
                 | ';'
         )
-        || matches!(c, '!' | ')' | ']' | '}' | '"' | '”' | '»' | '…')
+        || matches!(c, '!' | '?' | ')' | ']' | '}' | '"' | '”' | '»' | '…')
         || matches!(c, '⋯')
-        || matches!(c, '\u{202F}' | '\u{00A0}' | '\u{2011}')
+        || is_glue_char(c)
+}
+
+/// A copy of `LineWrapper::is_glue_char` in `vendor/gpui-pre`: the characters a line never
+/// breaks after.
+fn is_glue_char(c: char) -> bool {
+    matches!(c, '\u{202F}' | '\u{00A0}' | '\u{2011}')
 }
 
 /// The fonts a table cell is drawn with (`render_inline`): the body font, monospace for inline
@@ -1443,6 +1472,13 @@ mod tests {
         assert_eq!(line_and_word_width(&tens("DEMO-CPU-14700K")).1, 151.);
         assert_eq!(line_and_word_width(&tens("10\u{a0}kg")).1, 51.);
         assert_eq!(line_and_word_width(&tens("3.40/LGA1700")).1, 81.);
+        // No break after a no-break space, a narrow one or a non-breaking hyphen, so the
+        // mark stays with its word.
+        assert_eq!(line_and_word_width(&tens("ab cd\u{a0}?")).1, 41.);
+        assert_eq!(line_and_word_width(&tens("ab cd\u{202f}?")).1, 41.);
+        assert_eq!(line_and_word_width(&tens("ab cd\u{2011}/")).1, 41.);
+        // `?` never starts a line, glue or not.
+        assert_eq!(line_and_word_width(&tens("ab cdef?")).1, 51.);
         assert_eq!(line_and_word_width(&tens("好world")).1, 61.);
         assert_eq!(line_and_word_width(&tens("ab (cd)")).1, 41.);
         assert_eq!(line_and_word_width(&[]), (0., 0.));

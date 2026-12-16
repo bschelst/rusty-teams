@@ -65,6 +65,10 @@ pub fn forget_skype_tokens() {
     SKYPE_TOKENS.lock().expect("skype tokens").clear();
 }
 
+pub(crate) fn upload_allowance(bytes: &[u8]) -> Duration {
+    Duration::from_secs(bytes.len() as u64 / SLOW_UPLINK_BYTES_PER_SECOND)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmsImage {
     pub object_id: String,
@@ -80,7 +84,7 @@ pub fn group_picture_url(object_id: &str) -> String {
     format!("{AMS_BASE}v1/objects/{object_id}{GROUP_PICTURE_VIEW}")
 }
 
-fn uploaded_object_id(body: &Value) -> Result<String> {
+pub(crate) fn uploaded_object_id(body: &Value) -> Result<String> {
     let object_id = body
         .get("id")
         .and_then(Value::as_str)

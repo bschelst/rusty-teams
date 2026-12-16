@@ -12,7 +12,6 @@ use super::week_grid::{
 };
 use crate::app_state::AppState;
 
-pub const CALENDAR_LOAD_FAILURE: &str = "We couldn't load your calendar.";
 const CACHE_KEEP_DAYS: i64 = 90;
 const CACHE_KEEP_AHEAD_DAYS: i64 = 365;
 
@@ -183,6 +182,7 @@ impl AppState {
     /// The calendar view only redraws on events. A local change still has to emit one,
     /// or the grid, the mini month and the group list stay on the previous frame.
     fn calendar_changed(&mut self, cx: &mut Context<Self>) {
+        self.meeting_toasts.recheck();
         cx.emit(crate::app_state::AppEvent::CallHistory);
         cx.notify();
     }
@@ -233,7 +233,12 @@ impl AppState {
             // The Monday inside the first shown week, whatever day the week starts on.
             let dates = self.calendar_dates();
             let anchor = dates.get(6).or(dates.last()).copied().unwrap_or(start);
-            events.extend(demo_week(week_start(anchor, Weekday::Mon), offset));
+            let monday = week_start(anchor, Weekday::Mon);
+            events.extend(demo_week(monday, offset));
+            events.extend(demo_other_calendars(
+                &store::load_calendar_accounts(&self.store),
+                monday,
+            ));
             events.extend(self.demo_meetings.iter().cloned());
             crate::demo::add_organizer_addresses(&mut events);
             events.retain(|event| event.end > from && event.start < to);
@@ -294,7 +299,12 @@ impl AppState {
                 .await;
                 if result.is_ok() {
                     // Keep only refreshed tokens: a toggle made meanwhile must survive.
-                    let _ = store::merge_google_tokens(&store, &fetched_accounts);
+                    let merge_store = store.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _turn = store::keyring_lock();
+                        store::merge_google_tokens(&merge_store, &fetched_accounts)
+                    })
+                    .await;
                 }
                 Some(result)
             };
@@ -306,7 +316,12 @@ impl AppState {
                 let result =
                     crate::caldav_sync::fetch_caldav_events(&mut fetched_accounts, from, to).await;
                 if result.is_ok() {
-                    let _ = store::merge_caldav_metadata(&store, &fetched_accounts);
+                    let merge_store = store.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _turn = store::keyring_lock();
+                        store::merge_caldav_metadata(&merge_store, &fetched_accounts)
+                    })
+                    .await;
                 }
                 Some(result)
             };
@@ -316,8 +331,19 @@ impl AppState {
                 }
                 Some(crate::ics_sync::fetch_ics_events(&accounts, from, to).await)
             };
-            let (outlook, google, caldav, ics) = tokio::join!(outlook, google, caldav, ics);
-            // join! polls on this one task, so the two store merges above never interleave.
+            // The mailbox's other calendars and the group calendars, read through Graph.
+            // Refusals for lack of permission stay out of the failures.
+            let other_outlook = async {
+                let calendar = Calendar::new(engine.remote().session());
+                let (events, failure) = crate::outlook_calendar_sync::fetch_other_outlook_events(
+                    &calendar, &store, from, to,
+                )
+                .await;
+                Some(Ok((events, failure.into_iter().collect())))
+            };
+            let (outlook, google, caldav, ics, other_outlook) =
+                tokio::join!(outlook, google, caldav, ics, other_outlook);
+            // The two store merges above hold the keyring turn, so they never interleave.
             // Results go in a fixed source order, whichever finished first.
             let mut combined = Vec::new();
             let mut failures = Vec::new();
@@ -336,6 +362,11 @@ impl AppState {
                 &mut combined,
                 &mut failures,
             );
+            for failure in &mut failures {
+                if matches!(failure.source, CalendarSource::Google) {
+                    failure.message = crate::google_calendar_sync::localize_error(&failure.message);
+                }
+            }
             let caldav_count = take_source(
                 caldav,
                 CalendarSource::CalDav,
@@ -346,6 +377,13 @@ impl AppState {
             take_source(
                 ics,
                 CalendarSource::Ics,
+                no_sign_in,
+                &mut combined,
+                &mut failures,
+            );
+            take_source(
+                other_outlook,
+                CalendarSource::OutlookOther,
                 no_sign_in,
                 &mut combined,
                 &mut failures,
@@ -368,7 +406,7 @@ impl AppState {
                     Vec::new(),
                     vec![CalendarLoadFailure {
                         source: CalendarSource::Outlook,
-                        message: CALENDAR_LOAD_FAILURE.to_owned(),
+                        message: app_base::ui_locale::tr("calls.notice.calendar_load_failed"),
                         sign_in: false,
                     }],
                 )
@@ -620,6 +658,68 @@ fn retain_peek_details(previous: &[CalendarEvent], events: &mut [CalendarEvent])
     }
 }
 
+/// Demo: the mailbox's other calendars and a few group calendars, for the calendar list.
+pub fn seed_demo_outlook_calendars(store: &store::Store) {
+    let mut vacation =
+        store::OutlookCalendarInfo::new("demo-group-vacation", "Team vacation", true);
+    vacation.selected = true;
+    // Turned on but refused, to show the "No access" note.
+    let mut marketing = store::OutlookCalendarInfo::new("demo-group-marketing", "Marketing", true);
+    marketing.selected = true;
+    marketing.no_access = true;
+    let _ = store::merge_outlook_calendars(
+        store,
+        Some(vec![
+            store::OutlookCalendarInfo::new("demo-holidays", "Holidays", false),
+            store::OutlookCalendarInfo::new("demo-birthdays", "Birthdays", false),
+        ]),
+        Some(vec![
+            store::OutlookCalendarInfo::new("demo-group-design", "Design guild", true),
+            marketing,
+            vacation,
+        ]),
+    );
+}
+
+/// Demo: all-day events of the other calendars that are on, in the week of `monday`.
+fn demo_other_calendars(
+    accounts: &store::CalendarAccounts,
+    monday: NaiveDate,
+) -> Vec<CalendarEvent> {
+    let entries: [(&str, &str, i64, i64); 5] = [
+        ("demo-holidays", "Winter holiday", 2, 1),
+        ("demo-birthdays", "Lena Brandt's birthday", 4, 1),
+        ("demo-group-vacation", "Jonas Ortega: vacation", 0, 2),
+        ("demo-group-design", "Design review week", 1, 3),
+        ("demo-group-marketing", "Campaign launch", 3, 1),
+    ];
+    entries
+        .iter()
+        .filter_map(|(calendar_id, subject, day, days)| {
+            let calendar = accounts.outlook_calendars.iter().find(|calendar| {
+                calendar.id == *calendar_id && calendar.selected && !calendar.no_access
+            })?;
+            let start = (monday + Duration::days(*day))
+                .and_time(chrono::NaiveTime::MIN)
+                .and_utc();
+            Some(CalendarEvent {
+                object_id: format!("{calendar_id}-{day}"),
+                subject: (*subject).to_owned(),
+                start,
+                end: start + Duration::days(*days),
+                all_day: true,
+                show_as: ShowAs::Free,
+                source: CalendarSource::OutlookOther,
+                sources: vec![CalendarSource::OutlookOther],
+                account_id: Some(if calendar.group { "group" } else { "mailbox" }.to_owned()),
+                calendar_id: Some(calendar.id.clone()),
+                calendar_name: Some(calendar.name.clone()),
+                ..CalendarEvent::default()
+            })
+        })
+        .collect()
+}
+
 fn demo_show_as(subject: &str, response: ResponseType) -> ShowAs {
     match response {
         _ if subject.starts_with("Following: ") => ShowAs::Free,
@@ -719,6 +819,7 @@ fn demo_week(monday: NaiveDate, offset: FixedOffset) -> Vec<CalendarEvent> {
                 show_as: demo_show_as(subject, *response),
                 dial_in: None,
                 response: *response,
+                categories: demo_categories(subject),
                 ..Default::default()
             }
         })
@@ -728,18 +829,44 @@ fn demo_week(monday: NaiveDate, offset: FixedOffset) -> Vec<CalendarEvent> {
             }
             event
         })
-        .chain(demo_all_day(monday, offset))
+        .chain(demo_all_day(monday))
         .collect()
+}
+
+fn demo_categories(subject: &str) -> Vec<String> {
+    let name = match subject {
+        "Release review" => "Blue category",
+        "Customer sync" => "Green category",
+        "Sprint retro" => "Purple category",
+        _ => return Vec::new(),
+    };
+    vec![name.to_owned()]
+}
+
+/// The demo's categories with their Outlook color presets.
+pub fn demo_category_presets() -> std::collections::HashMap<String, u8> {
+    [
+        ("Blue category", 7),
+        ("Green category", 4),
+        ("Purple category", 8),
+    ]
+    .into_iter()
+    .map(|(name, preset)| (name.to_owned(), preset))
+    .collect()
 }
 
 /// All-day events for the demo: one runs Thursday to the next Monday, so it crosses into the
 /// next week row of the month view; one is a single day.
-fn demo_all_day(monday: NaiveDate, offset: FixedOffset) -> Vec<CalendarEvent> {
+fn demo_all_day(monday: NaiveDate) -> Vec<CalendarEvent> {
     let all_day = |id: &str, subject: &str, first: i64, days: i64, show_as: ShowAs| CalendarEvent {
         object_id: format!("demo-week-{id}"),
         subject: subject.to_owned(),
-        start: local_midnight(monday + Duration::days(first), offset),
-        end: local_midnight(monday + Duration::days(first + days), offset),
+        start: (monday + Duration::days(first))
+            .and_time(chrono::NaiveTime::MIN)
+            .and_utc(),
+        end: (monday + Duration::days(first + days))
+            .and_time(chrono::NaiveTime::MIN)
+            .and_utc(),
         all_day: true,
         show_as,
         // Own entries: no Accept or Decline offered on them.

@@ -3,7 +3,6 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, 
 use gpui_kit::Context;
 use tokio::sync::oneshot;
 
-use super::actions::NOT_CONNECTED_NOTICE;
 use super::agenda::demo_join_url;
 use crate::app_state::AppState;
 use crate::runtime;
@@ -12,10 +11,6 @@ const AGENDA_KEYS: [&str; 4] = ["body", "bodyContent", "bodyContentType", "bodyP
 const HALF_HOUR_MINUTES: i64 = 30;
 /// Length of a new meeting when nothing else sets it (Teams: 30 minutes).
 pub const DEFAULT_LENGTH_MINUTES: i64 = 30;
-const READ_ONLY_MESSAGE: &str = "Meetings cannot be scheduled in read-only mode.";
-const RESPONSE_FAILED_NOTICE: &str = "Could not send your response";
-const DELETE_FAILED_NOTICE: &str = "Could not delete the meeting";
-const DELETE_READ_ONLY_NOTICE: &str = "Meetings cannot be deleted in read-only mode.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invitee {
@@ -75,15 +70,17 @@ pub fn draft_from_form(
 ) -> Result<MeetingDraft, String> {
     let subject = values.subject.trim();
     if subject.is_empty() {
-        return Err("Add a title.".to_owned());
+        return Err(app_base::ui_locale::tr("calls.meeting.err_title"));
     }
-    let date = values.date.ok_or_else(|| "Pick a date.".to_owned())?;
+    let date = values
+        .date
+        .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_date"))?;
     let start = utc_of(zone, date, values.start)
-        .ok_or_else(|| "That start time does not exist.".to_owned())?;
-    let end =
-        utc_of(zone, date, values.end).ok_or_else(|| "That end time does not exist.".to_owned())?;
+        .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_start"))?;
+    let end = utc_of(zone, date, values.end)
+        .ok_or_else(|| app_base::ui_locale::tr("calls.meeting.err_end"))?;
     if end <= start {
-        return Err("The end must be after the start.".to_owned());
+        return Err(app_base::ui_locale::tr("calls.meeting.err_order"));
     }
     Ok(MeetingDraft {
         subject: subject.to_owned(),
@@ -100,11 +97,12 @@ pub fn draft_from_form(
 }
 
 pub fn attendee_for(invitee: &Invitee, looked_up: Option<String>) -> Result<Attendee, String> {
-    let address = invitee
-        .mail
-        .clone()
-        .or(looked_up)
-        .ok_or_else(|| format!("No email address found for {}.", invitee.name))?;
+    let address = invitee.mail.clone().or(looked_up).ok_or_else(|| {
+        app_base::ui_locale::tr_with(
+            "calls.meeting.err_no_email",
+            &[("name", invitee.name.as_str())],
+        )
+    })?;
     Ok(Attendee {
         name: invitee.name.clone(),
         address,
@@ -119,6 +117,20 @@ pub fn response_for(reply: Reply) -> ResponseType {
     }
 }
 
+/// Teams offers Forward on meetings you were invited to; an organizer adds people instead.
+pub fn can_forward(event: &CalendarEvent) -> bool {
+    event.source == chatsvc::CalendarSource::Outlook
+        && event.response != ResponseType::Organizer
+        && !event.cancelled
+}
+
+pub fn forward_target(event: &CalendarEvent, series: bool) -> (String, Option<String>) {
+    match event.series_master_id.as_ref().filter(|_| series) {
+        Some(master) => (master.clone(), None),
+        None => (event.object_id.clone(), event.ical_uid.clone()),
+    }
+}
+
 fn demo_event(draft: &MeetingDraft, serial: u64) -> CalendarEvent {
     CalendarEvent {
         object_id: format!("demo-new-{serial}"),
@@ -130,7 +142,7 @@ fn demo_event(draft: &MeetingDraft, serial: u64) -> CalendarEvent {
         online: true,
         join_url: Some(demo_join_url("demo-new")),
         thread_id: None,
-        organizer_name: Some("You".to_owned()),
+        organizer_name: Some(app_base::ui_locale::tr("common.you")),
         organizer_address: None,
         ical_uid: None,
         show_as: draft.show_as,
@@ -177,11 +189,11 @@ impl AppState {
             return receiver;
         }
         if self.mode.read_only {
-            let _ = sender.send(Err(READ_ONLY_MESSAGE.to_owned()));
+            let _ = sender.send(Err(app_base::ui_locale::tr("calls.meeting.err_read_only")));
             return receiver;
         }
         let Some(launcher) = self.call_launcher.clone() else {
-            let _ = sender.send(Err(NOT_CONNECTED_NOTICE.to_owned()));
+            let _ = sender.send(Err(app_base::ui_locale::tr("calls.notice.not_connected")));
             return receiver;
         };
         let accounts = store::load_calendar_accounts(&self.store);
@@ -199,7 +211,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let outcome = created
                 .await
-                .unwrap_or_else(|_| Err("The request was cancelled.".to_owned()))
+                .unwrap_or_else(|_| Err(app_base::ui_locale::tr("calls.meeting.err_cancelled")))
                 .map(|_| ());
             if outcome.is_ok() {
                 this.update(cx, |state, cx| state.refresh_calendar(cx)).ok();
@@ -224,6 +236,7 @@ impl AppState {
         {
             event.response = response;
         }
+        self.meeting_toasts.recheck();
         self.calls_list.invalidate();
         self.save_calendar_cache();
     }
@@ -248,6 +261,7 @@ impl AppState {
                 removed = Some(event);
             }
         }
+        self.meeting_toasts.recheck();
         self.calls_list.invalidate();
         self.save_calendar_cache();
         removed
@@ -275,12 +289,13 @@ impl AppState {
             self.calendar_events
                 .sort_by_key(|item| (item.start, item.end));
         }
+        self.meeting_toasts.recheck();
         self.calls_list.invalidate();
     }
 
     pub fn delete_calendar_event(&mut self, event_key: &str, cx: &mut Context<Self>) {
         if self.mode.read_only {
-            self.raise_notice(DELETE_READ_ONLY_NOTICE.to_owned(), None, cx);
+            self.raise_notice(app_base::ui_locale::tr("calls.notice.read_only"), None, cx);
             return;
         }
         let Some(event) = self
@@ -334,7 +349,7 @@ impl AppState {
                         )
                         .await;
                         let _ = store::save_calendar_accounts(&store, &accounts);
-                        result
+                        result.map_err(|error| crate::google_calendar_sync::localize_error(&error))
                     }
                     chatsvc::CalendarSource::CalDav => {
                         let mut accounts = store::load_calendar_accounts(&store);
@@ -352,8 +367,11 @@ impl AppState {
                         result
                     }
                     chatsvc::CalendarSource::Ics => {
-                        Err("Read-only ICS subscriptions cannot delete events".into())
+                        Err(app_base::ui_locale::tr("calls.meeting.err_ics_delete"))
                     }
+                    chatsvc::CalendarSource::OutlookOther => Err(app_base::ui_locale::tr(
+                        "calls.meeting.err_other_outlook_delete",
+                    )),
                 }
             }
         });
@@ -367,7 +385,11 @@ impl AppState {
                 }
                 state.restore_calendar_event(snapshot);
                 cx.emit(crate::app_state::AppEvent::CallHistory);
-                state.raise_notice(DELETE_FAILED_NOTICE.to_owned(), None, cx);
+                state.raise_notice(
+                    app_base::ui_locale::tr("calls.notice.delete_failed"),
+                    None,
+                    cx,
+                );
             })
             .ok();
         })
@@ -400,6 +422,7 @@ impl AppState {
                 chatsvc::apply_event_details(event, details);
             }
         }
+        self.meeting_toasts.recheck();
         cx.emit(crate::app_state::AppEvent::CallHistory);
         cx.notify();
     }
@@ -519,6 +542,38 @@ impl AppState {
         .detach();
     }
 
+    pub fn forward_event(
+        &mut self,
+        event: &CalendarEvent,
+        series: bool,
+        people: Vec<Invitee>,
+        comment: String,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let (sender, receiver) = oneshot::channel();
+        if self.mode.demo {
+            let _ = sender.send(Ok(()));
+            return receiver;
+        }
+        if self.mode.read_only {
+            let _ = sender.send(Err(app_base::ui_locale::tr(
+                "calendar.forward.err_read_only",
+            )));
+            return receiver;
+        }
+        let Some(launcher) = self.call_launcher.clone() else {
+            let _ = sender.send(Err(app_base::ui_locale::tr("calls.notice.not_connected")));
+            return receiver;
+        };
+        let (event_id, ical_uid) = forward_target(event, series);
+        runtime::spawn(async move {
+            let outcome = launcher
+                .forward_event(&event_id, ical_uid.as_deref(), &people, &comment)
+                .await;
+            let _ = sender.send(outcome);
+        });
+        receiver
+    }
+
     pub fn respond_to_event(
         &mut self,
         event_key: &str,
@@ -527,7 +582,11 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if self.mode.read_only {
-            self.raise_notice(RESPONSE_FAILED_NOTICE.to_owned(), None, cx);
+            self.raise_notice(
+                app_base::ui_locale::tr("calls.notice.response_failed"),
+                None,
+                cx,
+            );
             return;
         }
         let Some(event) = self
@@ -586,7 +645,7 @@ impl AppState {
                         )
                         .await;
                         let _ = store::save_calendar_accounts(&store, &accounts);
-                        result
+                        result.map_err(|error| crate::google_calendar_sync::localize_error(&error))
                     }
                     chatsvc::CalendarSource::CalDav => {
                         let mut accounts = store::load_calendar_accounts(&store);
@@ -605,8 +664,11 @@ impl AppState {
                         result
                     }
                     chatsvc::CalendarSource::Ics => {
-                        Err("Read-only ICS subscriptions cannot RSVP".into())
+                        Err(app_base::ui_locale::tr("calls.meeting.err_ics_rsvp"))
                     }
+                    chatsvc::CalendarSource::OutlookOther => Err(app_base::ui_locale::tr(
+                        "calls.meeting.err_other_outlook_rsvp",
+                    )),
                 }
             }
         });
@@ -619,7 +681,11 @@ impl AppState {
                 }
                 state.set_event_response(&event_id, previous);
                 cx.emit(crate::app_state::AppEvent::CallHistory);
-                state.raise_notice(RESPONSE_FAILED_NOTICE.to_owned(), None, cx);
+                state.raise_notice(
+                    app_base::ui_locale::tr("calls.notice.response_failed"),
+                    None,
+                    cx,
+                );
             })
             .ok();
         })
@@ -772,5 +838,43 @@ mod tests {
         assert_eq!(response_for(Reply::Accept), ResponseType::Accepted);
         assert_eq!(response_for(Reply::Tentative), ResponseType::Tentative);
         assert_eq!(response_for(Reply::Decline), ResponseType::Declined);
+    }
+
+    #[test]
+    fn only_an_invited_outlook_meeting_can_be_forwarded() {
+        let invited = CalendarEvent {
+            object_id: "occurrence".into(),
+            response: ResponseType::Accepted,
+            ..Default::default()
+        };
+        assert!(can_forward(&invited));
+        assert!(!can_forward(&CalendarEvent {
+            response: ResponseType::Organizer,
+            ..invited.clone()
+        }));
+        assert!(!can_forward(&CalendarEvent {
+            cancelled: true,
+            ..invited.clone()
+        }));
+        assert!(!can_forward(&CalendarEvent {
+            source: chatsvc::CalendarSource::Google,
+            ..invited
+        }));
+    }
+
+    #[test]
+    fn a_series_is_forwarded_through_its_master() {
+        let event = CalendarEvent {
+            object_id: "occurrence".into(),
+            ical_uid: Some("uid".into()),
+            series: true,
+            series_master_id: Some("master".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            forward_target(&event, false),
+            ("occurrence".to_owned(), Some("uid".to_owned()))
+        );
+        assert_eq!(forward_target(&event, true), ("master".to_owned(), None));
     }
 }
