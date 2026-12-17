@@ -27,16 +27,22 @@
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index) || '';
       if (/^tmp\.auth\.v1\.(?!dummy-user).+\.UserAuthState\.UserAuthState$/.test(key)
-        && /"InteractionRequired"/.test(localStorage.getItem(key) || '')) {
-        try {
-          await fetch('https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration',
-            {mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(5000)});
-          return true;
-        } catch (unreachable) { return false; }
-      }
+        && /"InteractionRequired"/.test(localStorage.getItem(key) || '')) return signInHostAnswers();
     }
     return false;
   };
+  const signInHostAnswers = async () => {
+    try {
+      await fetch('https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration',
+        {mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(5000)});
+      return true;
+    } catch (unreachable) { return false; }
+  };
+  // Behind the proxy every token request of the page is turned away: the proxy sends it back to
+  // login.microsoftonline.com with a redirect the page may not read. Teams web gets its own org's
+  // tokens in other ways, so this only hurts a guest org, and it does not go away by retrying.
+  const proxyBlocksTokens = async (error) =>
+    location.hostname.endsWith('.mcas.ms') && /^TypeError/.test(error || '') && signInHostAnswers();
   const take = (key, entry) => {
     if (key.endsWith('active-account-filters') && entry.homeAccountId) activeHome = entry.homeAccountId;
     if (typeof entry.secret === 'string') entries.push(entry);
@@ -101,9 +107,15 @@
     // at all. That only counts when every sealed entry was opened, else it can be in a closed one.
     const sawAllTokens = ownRefreshTokens.length > 0 || opened === sealed.length;
     if (!token && !tenant && !refreshTokens.length && sawAllTokens) {
-      // Keep in step with TEAMS_ASKS_TO_SIGN_IN / ALL_REFRESH_TOKENS_EXPIRED in src/error.rs.
+      // Keep in step with TEAMS_ASKS_TO_SIGN_IN / ALL_REFRESH_TOKENS_EXPIRED / TEAMS_RENEWS_ITSELF
+      // in src/error.rs.
       if (teamsAsksForSignIn()) refreshError = 'interaction_required: Teams web asks to sign in again';
       else if (ownRefreshTokens.length) refreshError = 'interaction_required: all refresh tokens expired';
+      // no refresh token at all (seen on the phone gateway): Teams renews its access tokens itself
+      // a few minutes after they run out. Its own tokens of this account are there, so it is still
+      // signed in, only the token is not renewed yet.
+      else if (entries.some(entry => entry.credentialType === 'AccessToken' && ownAccount(entry)))
+        refreshError = 'Teams web renews its tokens itself';
     }
     // An earlier refusal (e.g. MFA) is what the app acts on, so a later error does not replace it.
     const refused = () => /invalid_grant|interaction_required/.test(refreshError || '');
@@ -134,6 +146,10 @@
     if (!token && !tenant && await proxyHidRefusal(refreshError)) {
       // not the text of an expired session: this is a refusal, waiting on Teams does not help
       refreshError = 'interaction_required: the renewal was refused behind the proxy';
+    }
+    if (!token && tenant && await proxyBlocksTokens(refreshError)) {
+      // Keep in step with PROXY_BLOCKS_TOKENS in src/error.rs.
+      refreshError = 'proxy_blocked: the proxy turns away token requests of the page';
     }
     return {token, refreshError};
   };
