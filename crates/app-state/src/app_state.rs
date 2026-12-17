@@ -205,6 +205,8 @@ pub struct AppState {
     pub org_unread: HashMap<String, HashSet<String>>,
     /// Tenant ids of the other orgs that refuse to renew their session until the user signs in.
     pub org_sign_in: HashSet<String>,
+    /// Other orgs whose live updates the proxy in front of the browser blocks.
+    pub org_live_blocked: HashSet<String>,
     /// Whether the window shows this state's org. The others stay loaded behind it.
     pub shown: bool,
     /// Opens the account's guest orgs once the home org signed in; only the home org's state has it.
@@ -478,6 +480,7 @@ impl AppState {
             orgs: app_base::orgs::Orgs::default(),
             org_unread: HashMap::new(),
             org_sign_in: HashSet::new(),
+            org_live_blocked: HashSet::new(),
             shown: true,
             org_opener: None,
             call_elsewhere: false,
@@ -2150,6 +2153,16 @@ impl AppState {
                 };
                 if changed {
                     cx.emit(AppEvent::Status);
+                    cx.notify();
+                }
+            }
+            BackendEvent::OrgLiveBlocked { org_id, blocked } => {
+                let changed = if blocked {
+                    self.org_live_blocked.insert(org_id)
+                } else {
+                    self.org_live_blocked.remove(&org_id)
+                };
+                if changed {
                     cx.notify();
                 }
             }

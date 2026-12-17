@@ -121,6 +121,12 @@ pub enum BackendEvent {
         org_id: String,
         needed: bool,
     },
+    /// The proxy in front of the browser blocks the live updates of another org (`blocked`), or
+    /// they work again.
+    OrgLiveBlocked {
+        org_id: String,
+        blocked: bool,
+    },
     /// Work path refused a personal MSA; the UI should relaunch into the personal profile.
     SwitchToPersonal,
     /// Work path refused a consumer token once; the UI should relaunch the work window with
@@ -157,6 +163,7 @@ impl BackendEvent {
             BackendEvent::GuestOrgRefused(_) => "GuestOrgRefused".into(),
             BackendEvent::OrgMessage(_) => "OrgMessage".into(),
             BackendEvent::OrgSignIn { .. } => "OrgSignIn".into(),
+            BackendEvent::OrgLiveBlocked { .. } => "OrgLiveBlocked".into(),
             BackendEvent::SwitchToPersonal => "SwitchToPersonal".into(),
             BackendEvent::RetryWithoutOsSso => "RetryWithoutOsSso".into(),
             BackendEvent::PersonalSession(_) => "PersonalSession".into(),
@@ -323,6 +330,10 @@ async fn send_teams_to_sign_in(session: &Session, last: &mut Option<Instant>) {
 
 pub(crate) fn live_start_refused(error: &chatsvc::Error) -> bool {
     matches!(error, chatsvc::Error::Session(inner) if inner.refresh_refused())
+}
+
+pub(crate) fn live_start_blocked_by_proxy(error: &chatsvc::Error) -> bool {
+    matches!(error, chatsvc::Error::Session(inner) if inner.proxy_blocks_tokens())
 }
 
 /// What a sync that worked says about the connection: online, unless live updates are refused.
