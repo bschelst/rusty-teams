@@ -46,6 +46,27 @@ notice:
 settings:
   search:
     no_results: Aucun paramètre trouvé
+  gateway:
+    intro: "Certaines entreprises n'acceptent une connexion que depuis leurs propres PC. Avec kopermail-gateway, le navigateur de connexion tourne sur un ordinateur auquel l'entreprise fait confiance, et cette application lui parle par une connexion chiffrée."
+    enabled: "Utiliser un kopermail-gateway"
+    enabled_detail: "La connexion Teams se fait sur l'ordinateur passerelle, pas sur celui-ci"
+    address: "Adresse de la passerelle"
+    fingerprint: "Empreinte"
+    fingerprint_detail: "Telle que la passerelle l'affiche, avec son bouton Copier"
+    user: "Nom d'utilisateur"
+    password: "Mot de passe"
+    password_kept: "Laisser vide pour garder le mot de passe enregistré"
+    actions: "Connexion"
+    restart_note: "Une modification s'applique après un redémarrage"
+    test: "Tester la connexion"
+    save: "Enregistrer"
+    test_ok: "La passerelle a accepté la connexion"
+    saved: "Paramètres de la passerelle enregistrés. Redémarrez l'application pour les utiliser."
+    save_failed: "Impossible d'enregistrer les paramètres de la passerelle"
+    no_password: "Il n'y a pas encore de mot de passe pour cette passerelle. Saisissez-le d'abord."
+    bad_address: "L'adresse doit être hôte:port, par exemple 192.168.122.10:9443"
+    bad_fingerprint: "L'empreinte n'est pas valide. Copiez-la depuis la passerelle."
+    bad_user: "Le nom d'utilisateur ne peut contenir que des lettres minuscules, des chiffres, le point, le tiret et le trait de soulignement"
   nav:
     general: Général
     notifications: Notifications et activité
@@ -57,6 +78,7 @@ settings:
     devices: Appareils
     agents: Agents
     mcp: MCP
+    gateway: Passerelle
     help: Aide
     about: À propos
     agent_runs: "Exécutions des agents"
@@ -1293,6 +1315,7 @@ status:
 status_menu:
   guest_org: "%{name} (Invité)"
   org_sign_in: Un problème est survenu avec cette organisation. Changez de compte pour en savoir plus.
+  org_live_blocked: Aucune notification de cette organisation. Le réseau de votre organisation les bloque. Changez de compte pour voir les nouveaux messages.
   view_account: Afficher le compte
   sign_out: "Se déconnecter"
   switch_account: "Changer de compte"
