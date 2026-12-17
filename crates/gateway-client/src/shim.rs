@@ -209,6 +209,9 @@ impl Hub {
         for job in jobs {
             tokio::spawn(steer(link.clone(), job));
         }
+        if webview {
+            tokio::spawn(watch_stuck(link.clone()));
+        }
         *slot = Some(link.clone());
         Ok(link)
     }
@@ -1736,6 +1739,96 @@ fn is_error_address(answer: &Value) -> bool {
         .pointer("/result/result/value")
         .and_then(Value::as_str)
         .is_some_and(|href| href.starts_with("chrome-error:"))
+}
+
+/// Probes every teams page on the phone, a stuck one gets a reload (see `stuck`). Ends
+/// with the link.
+async fn watch_stuck(link: Arc<Link>) {
+    let mut stuck = crate::stuck::Stuck::default();
+    // own sessions, one per page: a new attach each minute would pile them up
+    let mut sessions: HashMap<String, String> = HashMap::new();
+    loop {
+        tokio::time::sleep(crate::stuck::PROBE_EVERY).await;
+        if link.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let (pages, busy) = {
+            let state = link.state.lock().expect("gateway state");
+            let busy = state.healing(Instant::now()) || sign_in_page(&state.targets);
+            (teams_pages(&state.targets), busy)
+        };
+        stuck.keep_only(&pages);
+        sessions.retain(|target, _| pages.contains(target));
+        // the user signs in or a heal runs: no reload in the middle of that
+        if busy {
+            continue;
+        }
+        for target in pages {
+            if !stuck.due(&target, Instant::now()) {
+                continue;
+            }
+            probe_page(&link, &target, &mut stuck, &mut sessions).await;
+        }
+    }
+}
+
+async fn probe_page(
+    link: &Link,
+    target: &str,
+    stuck: &mut crate::stuck::Stuck,
+    sessions: &mut HashMap<String, String>,
+) {
+    let session = match sessions.get(target) {
+        Some(session) => session.clone(),
+        None => {
+            let attached = link
+                .call(
+                    "Target.attachToTarget",
+                    json!({ "targetId": target, "flatten": true }),
+                )
+                .await;
+            let Some(session) = attached.ok().and_then(|answer| {
+                answer
+                    .pointer("/result/sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            }) else {
+                // the page can be just gone, the next round sees it
+                return;
+            };
+            sessions.insert(target.to_owned(), session.clone());
+            session
+        }
+    };
+    let params = json!({
+        "expression": crate::stuck::PROBE,
+        "awaitPromise": true,
+        "returnByValue": true,
+    });
+    let probe = link.call_in(Some(&session), "Runtime.evaluate", params);
+    match tokio::time::timeout(crate::stuck::PROBE_WAIT, probe).await {
+        Ok(Ok(_)) => {
+            stuck.answered(target);
+            return;
+        }
+        // a error comes fast: the session is gone (new document), no stuck page
+        Ok(Err(_)) => {
+            sessions.remove(target);
+            return;
+        }
+        // only no answer at all counts
+        Err(_) => {}
+    }
+    if !stuck.missed(target, Instant::now()) {
+        log::info!("gateway: teams page on the phone did not run a timer, tries again");
+        return;
+    }
+    log::warn!("gateway: teams page on the phone stopped running timers, reloaded");
+    if let Err(error) = link.call_in(Some(&session), "Page.reload", json!({})).await {
+        log::warn!("gateway: reload of the stuck teams page failed: {error}");
+        // the session can be gone with the page, attach again next time
+        sessions.remove(target);
+    }
 }
 
 async fn heal_page(link: &Link, target: &str, forget: bool) -> Result<(), String> {

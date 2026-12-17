@@ -7,6 +7,7 @@ pub mod client;
 pub mod pin;
 pub mod proto;
 pub mod shim;
+mod stuck;
 pub mod ua;
 
 pub use client::{GatewayError, GatewayTarget, Secret, probe};
