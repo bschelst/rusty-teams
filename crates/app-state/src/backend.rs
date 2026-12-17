@@ -206,7 +206,7 @@ pub fn classify_core_error(error: &teams_core::Error) -> ConnectionState {
 /// A real refusal by Microsoft (e.g. MFA, `invalid_grant`) aborts any pending wait right away.
 fn session_error_state(error: &session::Error, renewal: &RenewalWait) -> ConnectionState {
     if error.teams_session_expired() {
-        renewal.expired()
+        renewal.expired_by(&error.to_string())
     } else {
         if error.refresh_refused() || matches!(error, session::Error::LoginRequired(_)) {
             renewal.abort();
