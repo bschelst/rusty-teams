@@ -1604,7 +1604,6 @@ impl Render for AppShell {
                     rail_space(window_width),
                     cx.listener(|this, _, _, cx| {
                         let signing_in = this.state.update(cx, |state, _| {
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             {
                                 let signing_in = matches!(
                                     state.connection,
@@ -1626,6 +1625,11 @@ impl Render for AppShell {
                                         && let Some(browser) = &state.browser
                                     {
                                         browser.open_login_window(true);
+                                        // there the live retry sends a dead login to the
+                                        // sign-in page, the window shows itself after it
+                                        if cfg!(windows) {
+                                            state.retry_live();
+                                        }
                                     }
                                     return true;
                                 }

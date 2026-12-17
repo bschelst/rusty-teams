@@ -156,7 +156,7 @@ impl Mode {
 pub struct AppState {
     /// The account whose session this state shows: its folders, browser and keyring entries.
     pub account: Account,
-    /// The session's managed sign-in browser on Linux and macOS.
+    /// The session's sign-in browser: managed on Linux and macOS, the WebView on Windows.
     pub browser: Option<Arc<dyn BrowserControl>>,
     /// The session's WebView2 sign-in host, which also hosts task module dialogs.
     #[cfg(windows)]

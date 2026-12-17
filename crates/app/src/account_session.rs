@@ -45,6 +45,20 @@ pub struct AccountSession {
     events: Option<mpsc::UnboundedReceiver<BackendEvent>>,
 }
 
+/// The sign in button on Windows: the WebView is there already, it only has to show itself.
+#[cfg(windows)]
+struct WebViewSignIn(Arc<webview::WebViewTransport>);
+
+#[cfg(windows)]
+impl crate::browser_control::BrowserControl for WebViewSignIn {
+    // it lives in this process and ends with it
+    fn stop(&self) {}
+
+    fn open_login_window(&self, _force: bool) {
+        self.0.show_sign_in();
+    }
+}
+
 /// The session's backend events on their way into the window's `AppState`.
 pub struct SessionEvents {
     receiver: mpsc::UnboundedReceiver<BackendEvent>,
@@ -321,6 +335,10 @@ impl AccountSession {
         }
         #[cfg(windows)]
         {
+            state.browser = self.task_dialog_host.clone().map(|transport| {
+                Arc::new(WebViewSignIn(transport))
+                    as Arc<dyn crate::browser_control::BrowserControl>
+            });
             state.task_dialog_host = self.task_dialog_host;
         }
         Some(SessionEvents {

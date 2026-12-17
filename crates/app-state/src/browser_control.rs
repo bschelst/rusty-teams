@@ -1,8 +1,8 @@
 //! The session's managed sign-in browser, as `app-state` sees it (ADR 0031).
 //!
 //! `app-state` cannot depend on the `app` crate's Linux/macOS `linux_browser` module (that
-//! would be a reverse dependency), so the session hands its browser in as this trait. Windows
-//! (WebView2), `--endpoint` and the demo have none.
+//! would be a reverse dependency), so the session hands its browser in as this trait. On Windows
+//! it only shows the WebView2 window again. `--endpoint`, the gateway and the demo have none.
 
 pub trait BrowserControl: Send + Sync {
     /// Stops the browser before a relaunch, so the next process does not race the old one for

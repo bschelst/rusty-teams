@@ -284,6 +284,43 @@ fn retry_after(state: &ConnectionState) -> Duration {
     }
 }
 
+/// How many live starts in a row find the browser on the sign-in page before the app asks for
+/// it. One can be Teams that signs in by itself and only passes there.
+const SIGN_IN_PENDING_STARTS: u32 = 2;
+
+fn live_start_waits_for_sign_in(error: &chatsvc::Error) -> bool {
+    matches!(error, chatsvc::Error::Session(inner) if inner.sign_in_pending())
+}
+
+/// Time between two removals of a dead login. Teams needs some time to sign in again, and when
+/// that does not work a page that reloads every few seconds helps nobody.
+const FORGET_SIGN_IN_GAP: Duration = Duration::from_secs(120);
+
+fn may_forget_sign_in(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= FORGET_SIGN_IN_GAP)
+}
+
+/// Windows has no sign-in window that the app opens: the hidden WebView shows itself once Teams
+/// goes to the Microsoft page. With a dead login Teams stays on its cached chats and never goes.
+async fn send_teams_to_sign_in(session: &Session, last: &mut Option<Instant>) {
+    if !cfg!(windows)
+        || crate::connection_banner::sign_in_on_phone()
+        || !may_forget_sign_in(*last, Instant::now())
+    {
+        return;
+    }
+    match session.forget_dead_sign_in().await {
+        Ok(true) => {
+            *last = Some(Instant::now());
+            crate::diagnostics::record("live: Teams asked to sign in again, removed its old login");
+        }
+        Ok(false) => {}
+        Err(error) => {
+            crate::diagnostics::record(format!("live: old login not removed: {error}"));
+        }
+    }
+}
+
 pub(crate) fn live_start_refused(error: &chatsvc::Error) -> bool {
     matches!(error, chatsvc::Error::Session(inner) if inner.refresh_refused())
 }
@@ -954,6 +991,9 @@ async fn realtime_loop(
 ) {
     let mut gap = LiveGap::default();
     let mut failed_starts = 0u32;
+    let mut pending_starts = 0;
+    let mut last_failure = None;
+    let mut last_forget = None;
     loop {
         let _ = events.send(BackendEvent::Live(LiveState::Connecting));
         let config = RealtimeConfig {
@@ -970,6 +1010,8 @@ async fn realtime_loop(
             Ok(mut realtime) => {
                 // A live connection needs a fresh chat token: the session works.
                 renewal.renewed();
+                pending_starts = 0;
+                last_failure = None;
                 let started = tokio::time::Instant::now();
                 let mut proven = false;
                 // Signed in again: sync now, so the app shows itself online without waiting.
@@ -1081,12 +1123,23 @@ async fn realtime_loop(
             Err(error) => {
                 live.store(false, Ordering::SeqCst);
                 gap.lost();
-                let refused = session.tenant().is_none() && live_start_refused(&error);
+                pending_starts = if live_start_waits_for_sign_in(&error) {
+                    pending_starts + 1
+                } else {
+                    0
+                };
+                let refused = session.tenant().is_none()
+                    && (live_start_refused(&error) || pending_starts >= SIGN_IN_PENDING_STARTS);
                 failed_starts = failures_after_error(failed_starts, awaits_sign_in(&error));
-                crate::diagnostics::record(format!(
-                    "live: start failed (try {failed_starts}, next in {} s): {error}",
-                    realtime_retry(failed_starts).as_secs()
-                ));
+                // waiting on a sign-in gives the same line every few seconds, once is enough
+                let failure = error.to_string();
+                if !awaits_sign_in(&error) || last_failure.as_ref() != Some(&failure) {
+                    crate::diagnostics::record(format!(
+                        "live: start failed (try {failed_starts}, next in {} s): {failure}",
+                        realtime_retry(failed_starts).as_secs()
+                    ));
+                }
+                last_failure = Some(failure);
                 // Microsoft refused the session's renewal: retrying every few seconds cannot heal
                 // it, a sign-in can, so the app asks for one (#297). An expired Teams session
                 // first waits for Teams to renew it. A guest org's refusal has its own path in
@@ -1097,7 +1150,11 @@ async fn realtime_loop(
                         chatsvc::Error::Session(inner) => session_error_state(inner, &renewal),
                         _ => ConnectionState::LoginRequired,
                     };
+                    let asks = matches!(state, ConnectionState::LoginRequired);
                     let _ = events.send(BackendEvent::Connection(state));
+                    if asks {
+                        send_teams_to_sign_in(&session, &mut last_forget).await;
+                    }
                 }
                 if session::is_consumer_token_refused(&error.to_string()) {
                     let _ = events.send(BackendEvent::Connection(
@@ -1676,6 +1733,30 @@ mod tests {
         assert!(!running(&watches));
         watches.start("a", std::future::pending());
         assert!(!running(&watches));
+    }
+
+    #[test]
+    fn a_dead_login_is_not_removed_again_right_after() {
+        let now = Instant::now();
+        assert!(may_forget_sign_in(None, now));
+        assert!(!may_forget_sign_in(
+            Some(now),
+            now + Duration::from_secs(15)
+        ));
+        assert!(may_forget_sign_in(Some(now), now + FORGET_SIGN_IN_GAP));
+    }
+
+    #[test]
+    fn only_the_open_sign_in_page_counts_as_waiting() {
+        let login = |detail: &str| {
+            chatsvc::Error::Session(session::Error::LoginRequired(detail.to_owned()))
+        };
+        assert!(live_start_waits_for_sign_in(&login(
+            "sign in in the browser window"
+        )));
+        assert!(!live_start_waits_for_sign_in(&login(
+            "the Teams web app is not granted x"
+        )));
     }
 
     #[test]

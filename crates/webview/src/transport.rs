@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use session::{
     App, BoxFuture, Diagnosis, Error, OpenedTab, Result, TabChannel, TabCommand, TabEvent,
-    Transport, is_login_url,
+    Transport,
 };
 use tokio::sync::{
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -29,6 +29,7 @@ pub(crate) enum UiRequest {
     Wake {
         app: App,
     },
+    ShowSignIn,
     Hold {
         app: App,
         held: bool,
@@ -85,6 +86,11 @@ impl WebViewTransport {
         };
         let _ = self.send(UiRequest::OpenDialog { id, spec, events });
         (handle, receiver)
+    }
+
+    /// Shows the window that stands on a sign-in page, also after the user closed it.
+    pub fn show_sign_in(&self) {
+        let _ = self.send(UiRequest::ShowSignIn);
     }
 
     fn send(&self, request: UiRequest) -> Result<()> {
@@ -159,7 +165,10 @@ impl Transport for WebViewTransport {
         Box::pin(async move {
             let state = self.state.borrow();
             Ok(Diagnosis {
-                login_pending: state.urls.values().any(|url| is_login_url(url)),
+                login_pending: state
+                    .urls
+                    .iter()
+                    .any(|(app, url)| app.is_away_for_sign_in(url)),
                 app_tab_open: state.ready,
             })
         })

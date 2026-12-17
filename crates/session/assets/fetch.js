@@ -8,11 +8,32 @@
   let opened = 0;
   // Teams web's own sign-in state, one record per signed-in user. A failed renewal records
   // LoginError or InteractionRequired, and the page shows "We need you to sign in again".
+  // The dummy-user record is skipped, an old error in there says nothing about the real user.
   const teamsAsksForSignIn = () => {
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index) || '';
-      if (/^tmp\.auth\.v1\..+\.UserAuthState\.UserAuthState$/.test(key)
+      if (/^tmp\.auth\.v1\.(?!dummy-user).+\.UserAuthState\.UserAuthState$/.test(key)
         && /"(LoginError|InteractionRequired)"/.test(localStorage.getItem(key) || '')) return true;
+    }
+    return false;
+  };
+  // Behind Defender for Cloud Apps the token request is redirected, and the browser hides most
+  // refusals of Microsoft as a plain 'Failed to fetch'. Teams web knows it was refused, so ask
+  // its state. Only the real user counts, the dummy-user record can keep an old LoginError.
+  // That state can be old, so first see if the sign-in host answers: without network it is no
+  // refusal. A no-cors answer can not be read, but it only comes when the host was reached.
+  const proxyHidRefusal = async (error) => {
+    if (!location.hostname.endsWith('.mcas.ms') || !/^TypeError/.test(error || '')) return false;
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index) || '';
+      if (/^tmp\.auth\.v1\.(?!dummy-user).+\.UserAuthState\.UserAuthState$/.test(key)
+        && /"InteractionRequired"/.test(localStorage.getItem(key) || '')) {
+        try {
+          await fetch('https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration',
+            {mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(5000)});
+          return true;
+        } catch (unreachable) { return false; }
+      }
     }
     return false;
   };
@@ -109,6 +130,10 @@
       } catch (error) {
         if (!refused()) refreshError = String(error);
       }
+    }
+    if (!token && !tenant && await proxyHidRefusal(refreshError)) {
+      // not the text of an expired session: this is a refusal, waiting on Teams does not help
+      refreshError = 'interaction_required: the renewal was refused behind the proxy';
     }
     return {token, refreshError};
   };

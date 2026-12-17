@@ -448,7 +448,7 @@ fn source_of(webview: &ICoreWebView2) -> String {
 
 fn on_source_changed(shared: &Shared, app: App, url: String) {
     let window = shared.windows[&app];
-    let login = is_login_url(&url);
+    let login = app.is_away_for_sign_in(&url);
     let on_app = app.is_app_url(&url);
     shared.state.send_modify(|state| {
         state.urls.insert(app, url);
@@ -487,6 +487,7 @@ fn drain(shared: &Rc<Shared>) {
             UiRequest::Call { app, command } => call(shared, app, command),
             UiRequest::Subscribe { app, sink } => shared.subscribers.borrow_mut().add(app, sink),
             UiRequest::Wake { app } => wake(shared, app),
+            UiRequest::ShowSignIn => show_sign_in(shared),
             UiRequest::Hold { app, held } => hold(shared, app, held),
             UiRequest::Retry => {
                 if !shared.state.borrow().ready && !shared.restarting.replace(true) {
@@ -590,8 +591,9 @@ fn wake(shared: &Rc<Shared>, app: App) {
         return;
     };
     let url = current_url(shared, app);
-    if is_login_url(&url) {
-        prompt_login(shared, app);
+    // a page that is not Microsoft's and that the user closed can be a dead end, so that one
+    // starts again from Teams
+    if app.is_away_for_sign_in(&url) && (prompt_login(shared, app) || is_login_url(&url)) {
         return;
     }
     set_memory_level(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
@@ -604,7 +606,8 @@ fn wake(shared: &Rc<Shared>, app: App) {
     }
 }
 
-fn prompt_login(shared: &Shared, app: App) {
+/// Whether the window shows now.
+fn prompt_login(shared: &Shared, app: App) -> bool {
     let recently = shared
         .last_login_prompt
         .get()
@@ -613,6 +616,19 @@ fn prompt_login(shared: &Shared, app: App) {
     if !recently && !visible {
         shared.last_login_prompt.set(Some(Instant::now()));
         show(shared, app);
+        return true;
+    }
+    visible
+}
+
+/// The user pressed sign in, so the window comes back also when it was closed a moment ago.
+/// Nothing to show while the page is still on Teams.
+fn show_sign_in(shared: &Shared) {
+    for &app in shared.config.apps {
+        if app.is_away_for_sign_in(&current_url(shared, app)) {
+            shared.last_login_prompt.set(Some(Instant::now()));
+            show(shared, app);
+        }
     }
 }
 
@@ -661,7 +677,10 @@ fn maybe_sleep(shared: &Rc<Shared>) {
             .iter()
             .zip(&urls)
             .all(|(app, url)| app.is_park_url(url)),
-        login_pending: urls.iter().any(|url| is_login_url(url)),
+        login_pending: apps
+            .iter()
+            .zip(&urls)
+            .any(|(app, url)| app.is_away_for_sign_in(url)),
         held: apps.iter().any(|&app| shared.park_gate.borrow().held(app)),
         in_flight: apps
             .iter()
@@ -774,7 +793,7 @@ extern "system" fn window_procedure(
                 let _ = KillTimer(Some(window), LOGIN_TIMER);
             }
             if let Some(app) = app_of(&shared, window)
-                && is_login_url(&current_url(&shared, app))
+                && app.is_away_for_sign_in(&current_url(&shared, app))
             {
                 show(&shared, app);
                 shared.last_login_prompt.set(Some(Instant::now()));
