@@ -249,6 +249,8 @@ struct LinkState {
     /// a page was on the microsoft sign-in on this link. Teams after that is a real
     /// sign in, teams alone is not (after AADSTS70045 teams stays on /v2/)
     saw_sign_in: bool,
+    /// last reload of the app that went through, per page target (phone only)
+    app_reloads: HashMap<String, Instant>,
 }
 
 /// The user agent of one page target, through a session of the shim itself.
@@ -279,6 +281,10 @@ const UNSUPPORTED_TITLE: &str = "Unsupported Browser";
 const ERROR_PAGE_MARK: &str = "Access is denied for this document";
 /// at most this often a page on the error page is sent back to teams
 const ERROR_HEAL_GAP: Duration = Duration::from_secs(60);
+/// On the phone a reload of teams is a full start of 250 MB in a renderer that swaps.
+/// The app reloads on every 401 (presence gave 128 of them on one day) and that kept
+/// the page busy all the time. So at most one reload of a teams page per this time.
+const APP_RELOAD_GAP: Duration = Duration::from_secs(15 * 60);
 
 /// The answer of a page script that ran in chrome's error page in stead of in teams.
 fn ran_in_error_page(answer: &Value) -> bool {
@@ -288,6 +294,29 @@ fn ran_in_error_page(answer: &Value) -> bool {
 }
 
 impl LinkState {
+    /// Whether a reload of the app for `target` is held back on the phone. Only a page
+    /// that is on teams already: a blank page or the sign-in always gets its navigation.
+    fn app_reload_held(&mut self, target: &str, now: Instant) -> bool {
+        let on_teams = self
+            .targets
+            .get(target)
+            .and_then(|info| info.get("url"))
+            .and_then(Value::as_str)
+            .and_then(crate::ua::agent_for)
+            == Some(Agent::Desktop);
+        if !self.webview || !on_teams {
+            return false;
+        }
+        let recent = self
+            .app_reloads
+            .get(target)
+            .is_some_and(|last| now.saturating_duration_since(*last) < APP_RELOAD_GAP);
+        if !recent {
+            self.app_reloads.insert(target.to_owned(), now);
+        }
+        recent
+    }
+
     fn healing(&self, now: Instant) -> bool {
         self.heal_until.is_some_and(|until| now < until)
     }
@@ -311,6 +340,8 @@ impl LinkState {
     fn signed_in_by(&mut self, info: &Value) -> bool {
         if sign_in_target(info) {
             self.saw_sign_in = true;
+            // after a sign in the app must reload teams at once, the gap starts over
+            self.app_reloads.clear();
             return false;
         }
         if teams_loaded(info) && self.saw_sign_in {
@@ -650,6 +681,7 @@ impl Link {
         &self,
         text: &str,
         session: &str,
+        target: &str,
         tx: &mpsc::UnboundedSender<String>,
     ) -> Result<(), String> {
         let mut msg: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -669,6 +701,21 @@ impl Link {
             log::info!(
                 "gateway: {} of the app held back during the heal",
                 method.unwrap_or_default()
+            );
+            let answer = json!({ "id": their_id, "result": {} });
+            let _ = tx.send(answer.to_string());
+            return Ok(());
+        }
+        let reload = matches!(method, Some("Page.navigate" | "Page.reload"));
+        if reload
+            && self
+                .state
+                .lock()
+                .expect("gateway state")
+                .app_reload_held(target, Instant::now())
+        {
+            log::info!(
+                "gateway: reload of the app held back, teams on the phone was reloaded short ago"
             );
             let answer = json!({ "id": their_id, "result": {} });
             let _ = tx.send(answer.to_string());
@@ -886,7 +933,7 @@ async fn page_socket(
             incoming = socket.next() => match incoming {
                 Some(Ok(Message::Text(text))) => {
                     let Some(strong) = tx.upgrade() else { break };
-                    if let Err(error) = link.forward(&text, &session, &strong) {
+                    if let Err(error) = link.forward(&text, &session, &target, &strong) {
                         log::debug!("gateway: dropped a command: {error}");
                     }
                 }
@@ -922,6 +969,54 @@ mod tests {
     const PHONE: &str = "Mozilla/5.0 (Linux; Android 16; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Mobile Safari/537.36";
 
     type Seen = Arc<Mutex<Vec<Value>>>;
+
+    fn phone_with(url: &str) -> LinkState {
+        let mut state = LinkState {
+            webview: true,
+            ..LinkState::default()
+        };
+        state
+            .targets
+            .insert("T1".into(), json!({"type": "page", "url": url}));
+        state
+    }
+
+    #[test]
+    fn a_teams_page_on_the_phone_gets_one_app_reload_per_gap() {
+        let now = Instant::now();
+        let mut state = phone_with("https://teams.cloud.microsoft/v2/");
+        assert!(!state.app_reload_held("T1", now));
+        assert!(state.app_reload_held("T1", now + Duration::from_secs(60)));
+        assert!(!state.app_reload_held("T1", now + APP_RELOAD_GAP));
+    }
+
+    #[test]
+    fn a_blank_or_sign_in_page_and_the_desktop_are_never_held() {
+        let now = Instant::now();
+        for url in [
+            "about:blank",
+            "https://login.microsoftonline.com/common/oauth2",
+        ] {
+            let mut state = phone_with(url);
+            assert!(!state.app_reload_held("T1", now));
+            assert!(!state.app_reload_held("T1", now));
+        }
+        let mut desktop = phone_with("https://teams.cloud.microsoft/v2/");
+        desktop.webview = false;
+        assert!(!desktop.app_reload_held("T1", now));
+        assert!(!desktop.app_reload_held("T1", now));
+    }
+
+    #[test]
+    fn the_sign_in_page_starts_the_reload_gap_over() {
+        let now = Instant::now();
+        let mut state = phone_with("https://teams.cloud.microsoft/v2/");
+        assert!(!state.app_reload_held("T1", now));
+        state.signed_in_by(
+            &json!({"type": "page", "url": "https://login.microsoftonline.com/common/oauth2"}),
+        );
+        assert!(!state.app_reload_held("T1", now));
+    }
 
     #[test]
     fn teams_alone_is_no_sign_in_only_after_the_sign_in_page() {
@@ -1747,6 +1842,7 @@ async fn watch_stuck(link: Arc<Link>) {
     let mut stuck = crate::stuck::Stuck::default();
     // own sessions, one per page: a new attach each minute would pile them up
     let mut sessions: HashMap<String, String> = HashMap::new();
+    log::info!("gateway: timer probe of the teams pages runs every minute");
     loop {
         tokio::time::sleep(crate::stuck::PROBE_EVERY).await;
         if link.closed.load(Ordering::Acquire) {
@@ -1772,6 +1868,9 @@ async fn watch_stuck(link: Arc<Link>) {
     }
 }
 
+// the probe must end before call_in gives up, see PROBE_WAIT
+const _: () = assert!(crate::stuck::PROBE_WAIT.as_secs() < CALL_TIMEOUT.as_secs());
+
 async fn probe_page(
     link: &Link,
     target: &str,
@@ -1794,6 +1893,7 @@ async fn probe_page(
                     .map(str::to_owned)
             }) else {
                 // the page can be just gone, the next round sees it
+                log::info!("gateway: no session for the timer probe of the teams page");
                 return;
             };
             sessions.insert(target.to_owned(), session.clone());
@@ -1807,12 +1907,18 @@ async fn probe_page(
     });
     let probe = link.call_in(Some(&session), "Runtime.evaluate", params);
     match tokio::time::timeout(crate::stuck::PROBE_WAIT, probe).await {
-        Ok(Ok(_)) => {
+        // only the value of the timer is a working page
+        Ok(Ok(answer)) if answer.pointer("/result/result/value") == Some(&json!(1)) => {
             stuck.answered(target);
             return;
         }
+        Ok(Ok(answer)) => {
+            let text: String = answer.to_string().chars().take(160).collect();
+            log::info!("gateway: timer probe of the teams page gave no value: {text}");
+        }
         // a error comes fast: the session is gone (new document), no stuck page
-        Ok(Err(_)) => {
+        Ok(Err(error)) => {
+            log::info!("gateway: timer probe of the teams page failed: {error}");
             sessions.remove(target);
             return;
         }
