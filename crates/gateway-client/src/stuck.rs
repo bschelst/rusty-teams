@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 /// How often every teams page gets the probe.
 pub(crate) const PROBE_EVERY: Duration = Duration::from_secs(60);
 /// A probe answered later than this counts as missed. A hidden page that works answered
-/// in about 10 s, timers in it run throttled.
-pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(30);
+/// in about 10 s, timers in it run throttled. Must stay under the 30 s call timeout of
+/// the shim, else that one ends first and it looks like a error in stead of a miss.
+pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(20);
 /// Misses in a row before the reload: one slow answer is no stuck page yet.
 const MISSES_FOR_RELOAD: u8 = 2;
 /// After a reload the page gets this long before the next probe, teams loads first.
