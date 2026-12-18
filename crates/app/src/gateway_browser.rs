@@ -60,6 +60,19 @@ pub fn request_sign_in(force: bool) -> bool {
 }
 
 static ASKING: AtomicBool = AtomicBool::new(false);
+/// last time the window was asked on the phone, by the button or by the watch. Each
+/// ask opens the sign-in window again, also over the one the user is typing in
+static LAST_ASK: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn note_ask() {
+    if let Ok(mut last) = LAST_ASK.lock() {
+        *last = Some(Instant::now());
+    }
+}
+
+fn asked_since(last: Option<Instant>, now: Instant, gap: Duration) -> bool {
+    last.is_some_and(|at| now.saturating_duration_since(at) < gap)
+}
 
 /// The sign in button on the phone. Says where it ended, for the banner text.
 async fn ask_on_phone(shim: &'static gateway_client::Shim) -> PhoneSignIn {
@@ -91,6 +104,7 @@ async fn ask_on_phone(shim: &'static gateway_client::Shim) -> PhoneSignIn {
             }
         }
     }
+    note_ask();
     match shim.sign_in_again().await {
         // no "asked" when the page is not on the sign-in: the banner tells to open the app
         Ok(()) if !on_login => {
@@ -154,20 +168,21 @@ const AUTO_ASK_GAP: Duration = Duration::from_secs(5 * 60);
 /// A link without window gives no notification on the phone, the user only found the
 /// sign-in trough "open page". So the window is asked, the gateway then notifies.
 async fn watch_sign_in(shim: &'static gateway_client::Shim) {
-    let mut last_ask: Option<Instant> = None;
     loop {
         tokio::time::sleep(WATCH_GAP).await;
         if shim.on_sign_in().await != Some(true) {
             continue;
         }
-        if last_ask.is_some_and(|at| at.elapsed() < AUTO_ASK_GAP) {
+        // the button asked short ago too: that window is open, the user types in it
+        let last = LAST_ASK.lock().ok().and_then(|last| *last);
+        if asked_since(last, Instant::now(), AUTO_ASK_GAP) {
             continue;
         }
         // the sign in button is busy with the phone, that one asks the window itself
         if ASKING.swap(true, Ordering::AcqRel) {
             continue;
         }
-        last_ask = Some(Instant::now());
+        note_ask();
         let step = match shim.sign_in_again().await {
             Ok(()) => {
                 log::info!("gateway: phone page is on the sign-in, sign-in asked on the phone");
@@ -180,5 +195,22 @@ async fn watch_sign_in(shim: &'static gateway_client::Shim) {
         };
         set_phone_sign_in(step);
         ASKING.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ask_short_ago_holds_the_next_one_back() {
+        let now = Instant::now();
+        assert!(!asked_since(None, now, AUTO_ASK_GAP));
+        assert!(asked_since(
+            Some(now),
+            now + Duration::from_secs(11),
+            AUTO_ASK_GAP
+        ));
+        assert!(!asked_since(Some(now), now + AUTO_ASK_GAP, AUTO_ASK_GAP));
     }
 }
