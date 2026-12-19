@@ -241,6 +241,9 @@ impl AccountSession {
         sign_in_title: String,
     ) -> Arc<dyn session::Transport> {
         let Some(endpoint) = arguments.endpoint.as_deref() else {
+            if let Some(transport) = self.gateway_transport() {
+                return transport;
+            }
             let webview_folder = match self.context {
                 TeamsContext::Work => WEBVIEW_FOLDER,
                 TeamsContext::Personal => PERSONAL_WEBVIEW_FOLDER,
@@ -268,6 +271,12 @@ impl AccountSession {
 
     #[cfg(not(windows))]
     fn transport(&self, arguments: &Arguments) -> Arc<dyn session::Transport> {
+        // --endpoint wins, it is a explicit choice
+        if arguments.endpoint.is_none()
+            && let Some(transport) = self.gateway_transport()
+        {
+            return transport;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(browser) = &self.browser {
             return browser.start(self.store.clone());
@@ -278,6 +287,11 @@ impl AccountSession {
                 .as_deref()
                 .unwrap_or(session::DEFAULT_ENDPOINT),
         ))
+    }
+
+    /// The phone gateway from the settings, when one is chosen and it starts.
+    fn gateway_transport(&self) -> Option<Arc<dyn session::Transport>> {
+        state::gateway_settings::active_target(&self.store).and_then(crate::gateway_browser::start)
     }
 
     /// Unregisters the session's presence endpoint when the app quits.
