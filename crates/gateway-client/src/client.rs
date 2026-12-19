@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
@@ -16,6 +17,21 @@ use crate::proto::{self, HANDSHAKE_TIMEOUT, Hello, REPLY_TIMEOUT, Reply};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// tries when the gateway is not there yet (the vm still boots), 2 s then 4 s between
 const TRIES: u32 = 3;
+
+/// The next hello asks the sign-in window. The gateway app shows its "Microsoft wants a
+/// sign-in" notification on every hello with a window, also when teams was signed in,
+/// so only when the phone page really is on the microsoft sign-in.
+static SIGN_IN_WINDOW: AtomicBool = AtomicBool::new(false);
+
+pub fn want_sign_in_window(on: bool) {
+    let was = SIGN_IN_WINDOW.swap(on, Ordering::Relaxed);
+    if was != on {
+        log::info!(
+            "gateway: next connect {}",
+            if on { "with sign-in window" } else { "hidden" }
+        );
+    }
+}
 
 /// A password that never ends up in a log line.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -171,8 +187,8 @@ fn hello(target: &GatewayTarget, label: &str, probe: bool) -> Hello {
         user: target.user.clone(),
         pass: target.password.expose().to_owned(),
         label: label.to_owned(),
-        // the sign-in window has to show on the gateway machine
-        headless: false,
+        // hidden unless a sign-in is needed, see SIGN_IN_WINDOW
+        headless: !SIGN_IN_WINDOW.load(Ordering::Relaxed),
         start: crate::START_URL.to_owned(),
         probe,
     }

@@ -732,6 +732,10 @@ auth:
     reconnecting: Opnieuw verbinden...
     offline: Er is iets misgegaan bij het verbinden met Teams. Verbind opnieuw om het gesprek voort te zetten.
     sign_in: Aanmelden is vereist. Meld je aan bij Teams in het browservenster dat is geopend.
+    sign_in_phone: Aanmelden is vereist. Meld je aan bij Teams in de kopermail-gateway app.
+    sign_in_phone_working: Aanmelden klaarzetten op de gateway…
+    sign_in_phone_asked: Aanmelden gevraagd op de gateway. Open de Microsoft-melding van de kopermail-gateway app en meld je aan.
+    sign_in_phone_failed: De gateway is niet bereikt. Controleer of de kopermail-gateway app draait en druk opnieuw op Aanmelden.
     back_to_org: "Terug naar %{name}"
     personal_account_unsupported: Persoonlijke Microsoft-accounts worden nog niet ondersteund. Meld je aan met een werk- of schoolaccount. De app controleert dit eens per minuut opnieuw.
     live_unavailable: Live-updates niet beschikbaar

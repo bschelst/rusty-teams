@@ -155,6 +155,12 @@ const DESKTOP_SCRIPT: &str = r#"(() => {
     },
     toJSON: () => ({ brands, mobile: false, platform }),
   };
+  // the webview has no popups: window.open loads in teams' own page, so a token popup
+  // (redirect brk-multihub://) took teams over and stuck on a sign-in. Now it is blocked,
+  // like a popup blocker does
+  if (teams) {
+    try { window.open = () => null; } catch (e) {}
+  }
   fake(Navigator.prototype, "userAgent", agent);
   fake(Navigator.prototype, "appVersion", agent.slice("Mozilla/".length));
   fake(Navigator.prototype, "userAgentData", data);

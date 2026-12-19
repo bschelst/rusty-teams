@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -35,6 +35,15 @@ const MAX_HEAD: usize = 16 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TARGET_ID: usize = 64;
+/// new link after the sign in button: tries and the wait before each
+const SIGN_IN_TRIES: u32 = 4;
+const SIGN_IN_GAP: Duration = Duration::from_secs(2);
+/// a teams document the teams service worker does not serve, to remove the worker from
+const WORKER_FREE_URL: &str = "https://teams.cloud.microsoft/robots.txt";
+const WORKER_FREE_WAIT: Duration = Duration::from_secs(10);
+const WORKER_FREE_POLL: Duration = Duration::from_millis(500);
+/// the longest a heal holds back navigations of the app, also when it hangs
+const HEAL_HOLD: Duration = Duration::from_secs(20);
 
 /// Opens a new signed-in pipe to the gateway.
 pub type Connector =
@@ -43,6 +52,7 @@ pub type Connector =
 /// The local endpoint. Dropping it stops the listener; open pipes end with it.
 pub struct Shim {
     port: u16,
+    hub: Arc<Hub>,
     task: JoinHandle<()>,
 }
 
@@ -58,12 +68,13 @@ impl Shim {
             port,
             link: tokio::sync::Mutex::new(None),
         });
+        let accepting = hub.clone();
         let task = tokio::spawn(async move {
             loop {
                 let Ok((conn, _)) = listener.accept().await else {
                     continue;
                 };
-                let hub = hub.clone();
+                let hub = accepting.clone();
                 tokio::spawn(async move {
                     if let Err(error) = handle(hub, conn).await {
                         log::debug!("gateway shim: {error}");
@@ -71,7 +82,52 @@ impl Shim {
                 });
             }
         });
-        Ok(Shim { port, task })
+        Ok(Shim { port, hub, task })
+    }
+
+    /// Teams again in every gateway page that is on teams, without teams' service worker.
+    /// A worker that runs without the override can keep serving the unsupported-browser
+    /// page on the normal url, or no page at all. The number of pages it did.
+    /// A page on the microsoft sign-in is never touched, the user may be signing in there.
+    pub fn heal(&self) -> impl Future<Output = Result<usize, String>> + Send + 'static {
+        let hub = self.hub.clone();
+        async move { heal(hub.link().await?).await }
+    }
+
+    /// The sign in button when the phone page is on the microsoft sign-in. The link is
+    /// opened again: the gateway shows its "Microsoft wants a sign-in" notification only
+    /// on a new hello, and loads teams again in a fresh sign-in. A link that lives on
+    /// after the daily timeout gave no sign on the phone at all.
+    pub fn sign_in_again(&self) -> impl Future<Output = Result<(), String>> + Send + 'static {
+        let hub = self.hub.clone();
+        async move {
+            crate::client::want_sign_in_window(true);
+            let old = hub.link.lock().await.take();
+            if let Some(old) = old {
+                old.close();
+            }
+            let mut last = String::new();
+            for _ in 0..SIGN_IN_TRIES {
+                // the gateway keeps the place busy till it saw the old pipe go
+                tokio::time::sleep(SIGN_IN_GAP).await;
+                match hub.link().await {
+                    Ok(_) => return Ok(()),
+                    Err(error) => last = error,
+                }
+            }
+            Err(last)
+        }
+    }
+
+    /// True when the gateway browser has a page on the microsoft sign-in, and no page on
+    /// teams. None when the gateway is not reached.
+    pub fn on_sign_in(&self) -> impl Future<Output = Option<bool>> + Send + 'static {
+        let hub = self.hub.clone();
+        async move {
+            let link = hub.link().await.ok()?;
+            let state = link.state.lock().expect("gateway state");
+            Some(teams_pages(&state.targets).is_empty() && sign_in_page(&state.targets))
+        }
     }
 
     pub fn port(&self) -> u16 {
@@ -137,6 +193,10 @@ impl Hub {
             }
             for info in infos.into_iter().flatten() {
                 jobs.extend(state.steer_job(info));
+                // after a restart the phone page can be on the error page already
+                if let Some(target) = maybe_error_page(info) {
+                    tokio::spawn(check_error_page(link.clone(), target));
+                }
             }
         }
         for job in jobs {
@@ -170,6 +230,10 @@ struct LinkState {
     opened_start: bool,
     /// how often a page was sent back to teams after the unsupported-browser page
     rescues: HashMap<String, u8>,
+    /// last time a page on chrome's error page was sent back to teams
+    error_heal: Option<Instant>,
+    /// a heal runs till then: navigations of the app wait
+    heal_until: Option<Instant>,
 }
 
 /// The user agent of one page target, through a session of the shim itself.
@@ -192,8 +256,39 @@ struct Job {
 /// it stays so the user sees it.
 const UNSUPPORTED_PATH: &str = "/unsupported-browser";
 const MAX_RESCUES: u8 = 2;
+/// the title of that page, also when a worker serves it on /v2/ (english, the page
+/// only exists so)
+const UNSUPPORTED_TITLE: &str = "Unsupported Browser";
+/// A page script that fails like this runs in chrome's "web page not available" page:
+/// that has no origin so storage is closed. Teams can not come back by it self then.
+const ERROR_PAGE_MARK: &str = "Access is denied for this document";
+/// at most this often a page on the error page is sent back to teams
+const ERROR_HEAL_GAP: Duration = Duration::from_secs(60);
+
+/// The answer of a page script that ran in chrome's error page in stead of in teams.
+fn ran_in_error_page(answer: &Value) -> bool {
+    answer
+        .pointer("/result/exceptionDetails")
+        .is_some_and(|details| details.to_string().contains(ERROR_PAGE_MARK))
+}
 
 impl LinkState {
+    fn healing(&self, now: Instant) -> bool {
+        self.heal_until.is_some_and(|until| now < until)
+    }
+
+    /// True when the error page may be healed now, and remembers it.
+    fn error_heal_due(&mut self, now: Instant) -> bool {
+        if self
+            .error_heal
+            .is_some_and(|at| now.saturating_duration_since(at) < ERROR_HEAL_GAP)
+        {
+            return false;
+        }
+        self.error_heal = Some(now);
+        true
+    }
+
     /// The gateway browser starts empty on the phone and the app only looks for a open
     /// teams tab: a page when no page is on teams or sign-in yet.
     /// The empty page to open teams in, once per link: the phone may make its page only
@@ -259,8 +354,7 @@ impl LinkState {
     /// should look like a desktop: its target and session, to open teams again.
     fn rescue_job(&mut self, info: &Value) -> Option<(String, String)> {
         self.plan.as_ref()?;
-        let url = info.get("url").and_then(Value::as_str)?;
-        if !is_unsupported(url) {
+        if !unsupported_page(info) {
             return None;
         }
         let target = info.get("targetId").and_then(Value::as_str)?;
@@ -317,19 +411,30 @@ struct Link {
     out: mpsc::UnboundedSender<Vec<u8>>,
     state: Mutex<LinkState>,
     closed: AtomicBool,
+    /// ends the writer, so the pipe really goes and the gateway frees the place
+    stop: Arc<tokio::sync::Notify>,
 }
 
 impl Link {
     fn start(pipe: Box<dyn Pipe>) -> Arc<Link> {
         let (read, mut write) = tokio::io::split(pipe);
         let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let stop = Arc::new(tokio::sync::Notify::new());
         let link = Arc::new(Link {
             out,
             state: Mutex::new(LinkState::default()),
             closed: AtomicBool::new(false),
+            stop: stop.clone(),
         });
         tokio::spawn(async move {
-            while let Some(mut frame) = out_rx.recv().await {
+            loop {
+                let mut frame = tokio::select! {
+                    frame = out_rx.recv() => match frame {
+                        Some(frame) => frame,
+                        None => break,
+                    },
+                    () = stop.notified() => break,
+                };
                 frame.push(0);
                 if write.write_all(&frame).await.is_err() || write.flush().await.is_err() {
                     break;
@@ -365,6 +470,8 @@ impl Link {
 
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        // notify_one keeps the permit when the writer is just busy with a frame
+        self.stop.notify_one();
         let mut state = self.state.lock().expect("gateway state");
         // dropping the senders ends every page websocket and internal call
         state.sessions.clear();
@@ -388,6 +495,11 @@ impl Link {
             };
             match state.pending.remove(&id) {
                 Some(Waiter::Client { tx, id }) => {
+                    if ran_in_error_page(&Value::Object(object.clone()))
+                        && state.error_heal_due(Instant::now())
+                    {
+                        tokio::spawn(heal_error_page(self.clone()));
+                    }
                     object.insert("id".into(), id);
                     object.remove("sessionId");
                     let _ = tx.send(msg.to_string());
@@ -423,6 +535,13 @@ impl Link {
                     }
                     if let Some((target, session)) = state.rescue_job(info) {
                         tokio::spawn(rescue(self.clone(), target, session));
+                    }
+                    if let Some(target) = maybe_error_page(info) {
+                        tokio::spawn(check_error_page(self.clone(), target));
+                    }
+                    if teams_loaded(info) {
+                        // signed in again: later connects hidden, no sign-in notification
+                        crate::client::want_sign_in_window(false);
                     }
                 }
             }
@@ -492,9 +611,24 @@ impl Link {
         let mut msg: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let object = msg.as_object_mut().ok_or("not a devtools command")?;
         let their_id = object.remove("id").ok_or("a devtools command without id")?;
-        let webview = self.state.lock().expect("gateway state").webview;
+        let (webview, healing) = {
+            let state = self.state.lock().expect("gateway state");
+            (state.webview, state.healing(Instant::now()))
+        };
         if webview {
             webview_cookies(object);
+        }
+        // during the heal the app saw robots.txt as a parked tab and sent it to teams,
+        // so the broken worker came back before it was removed. Held back, answered ok
+        let method = object.get("method").and_then(Value::as_str);
+        if healing && matches!(method, Some("Page.navigate" | "Page.reload")) {
+            log::info!(
+                "gateway: {} of the app held back during the heal",
+                method.unwrap_or_default()
+            );
+            let answer = json!({ "id": their_id, "result": {} });
+            let _ = tx.send(answer.to_string());
+            return Ok(());
         }
         let id = {
             let mut state = self.state.lock().expect("gateway state");
@@ -744,6 +878,31 @@ mod tests {
     const PHONE: &str = "Mozilla/5.0 (Linux; Android 16; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Mobile Safari/537.36";
 
     type Seen = Arc<Mutex<Vec<Value>>>;
+
+    #[test]
+    fn a_webview_error_page_on_teams_is_checked() {
+        let id = "8AF135215EEBCADE94E37B352143E883";
+        let info = |url: &str, title: &str| json!({ "targetId": id, "type": "page", "url": url, "title": title });
+        // what the phone showed: the teams url as title, the error page inside
+        let broken = info(crate::START_URL, "teams.cloud.microsoft/v2/");
+        assert_eq!(maybe_error_page(&broken).as_deref(), Some(id));
+        assert!(maybe_error_page(&info(crate::START_URL, "Chat | Microsoft Teams")).is_none());
+        let sign_in = info(
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            "x",
+        );
+        assert!(maybe_error_page(&sign_in).is_none());
+        assert!(teams_loaded(&info(
+            crate::START_URL,
+            "Chat | Microsoft Teams"
+        )));
+        assert!(!teams_loaded(&broken) && !teams_loaded(&sign_in));
+
+        let href = |value: &str| json!({ "result": { "result": { "value": value } } });
+        assert!(is_error_address(&href("chrome-error://chromewebdata/")));
+        assert!(!is_error_address(&href(crate::START_URL)));
+        assert!(!is_error_address(&json!({ "error": { "code": -32000 } })));
+    }
 
     /// A browser on the other end of the pipe: just enough devtools to test the shim.
     /// Every attach gets a session of its own, every command is kept in `seen`.
@@ -1051,6 +1210,40 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_copy_of_the_unsupported_page_is_rescued_and_no_sign_in() {
+        let mut state = LinkState {
+            plan: Plan::for_browser(PHONE).map(Arc::new),
+            ..LinkState::default()
+        };
+        let info = json!({
+            "targetId": "P2",
+            "type": "page",
+            "url": "https://teams.cloud.microsoft/v2/",
+            "title": "Unsupported Browser | Microsoft Teams",
+        });
+        assert!(!teams_loaded(&info));
+        state.steered.entry("P2".into()).or_default().session = Some("S2".into());
+        assert_eq!(state.rescue_job(&info), Some(("P2".into(), "S2".into())));
+        let fine = json!({
+            "targetId": "P3",
+            "type": "page",
+            "url": "https://teams.cloud.microsoft/v2/",
+            "title": "Chat | Microsoft Teams",
+        });
+        assert!(teams_loaded(&fine));
+        state.steered.entry("P3".into()).or_default().session = Some("S3".into());
+        assert_eq!(state.rescue_job(&fine), None);
+        // a other site with that title is not teams
+        let foreign = json!({
+            "targetId": "P4",
+            "type": "page",
+            "url": "https://evil.example/",
+            "title": "Unsupported Browser | Microsoft Teams",
+        });
+        assert!(!unsupported_page(&foreign));
+    }
+
+    #[test]
     fn workers_are_left_alone() {
         let mut state = LinkState {
             plan: Plan::for_browser(PHONE).map(Arc::new),
@@ -1065,6 +1258,45 @@ mod tests {
         let other =
             json!({ "targetId": "X", "type": "iframe", "url": "https://teams.cloud.microsoft/" });
         assert!(state.steer_job(&other).is_none());
+    }
+
+    #[test]
+    fn a_script_in_the_error_page_heals_once_a_minute() {
+        let denied = json!({"id": 4, "result": {"result": {}, "exceptionDetails": {"exception": {"description": "SecurityError: Failed to read the 'localStorage' property from 'Window': Access is denied for this document."}}}});
+        assert!(ran_in_error_page(&denied));
+        let other = json!({"id": 5, "result": {"result": {}, "exceptionDetails": {"text": "TypeError: x is undefined"}}});
+        assert!(!ran_in_error_page(&other));
+        assert!(!ran_in_error_page(
+            &json!({"id": 6, "result": {"result": {"value": 1}}})
+        ));
+        let mut state = LinkState::default();
+        let start = Instant::now();
+        assert!(state.error_heal_due(start));
+        assert!(!state.error_heal_due(start + Duration::from_secs(30)));
+        assert!(state.error_heal_due(start + ERROR_HEAL_GAP));
+    }
+
+    #[test]
+    fn only_teams_pages_are_healed() {
+        let targets: BTreeMap<String, Value> = [
+            ("T1", "page", "https://teams.cloud.microsoft/v2/"),
+            (
+                "L1",
+                "page",
+                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            ),
+            (
+                "W1",
+                "service_worker",
+                "https://teams.cloud.microsoft/v2/serviceworker.js",
+            ),
+            ("O1", "page", "https://outlook.office.com/mail/"),
+            ("a/b", "page", "https://teams.cloud.microsoft/v2/"),
+        ]
+        .into_iter()
+        .map(|(id, kind, url)| (id.to_owned(), json!({ "type": kind, "url": url })))
+        .collect();
+        assert_eq!(teams_pages(&targets), ["T1"]);
     }
 
     #[test]
@@ -1143,6 +1375,296 @@ fn forget(link: &Link, target: &str) {
     }
 }
 
+const UNREGISTER_WORKERS: &str = "navigator.serviceWorker.getRegistrations()\
+    .then(rs => Promise.all(rs.map(r => r.unregister()))).then(done => done.length)";
+
+/// The workers and their cache: a cached unsupported page would come back otherwise.
+/// Runs in the unsupported page, that is on the teams origin.
+const CLEAR_WORKER_CACHE: &str = "Promise.all([\
+    navigator.serviceWorker.getRegistrations().then(rs => Promise.all(rs.map(r => r.unregister()))),\
+    caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k))))\
+    ]).then(([w, c]) => w.length + '/' + c.length)";
+
+/// The page targets that are on teams. A page on the sign-in is left alone, the user may
+/// be busy there.
+fn teams_pages(targets: &BTreeMap<String, Value>) -> Vec<String> {
+    targets
+        .iter()
+        .filter(|(id, info)| {
+            valid_target_id(id)
+                && info.get("type").and_then(Value::as_str) == Some("page")
+                && info
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .and_then(crate::ua::agent_for)
+                    == Some(Agent::Desktop)
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// A page target on the microsoft sign-in.
+fn sign_in_page(targets: &BTreeMap<String, Value>) -> bool {
+    targets.values().any(|info| {
+        info.get("type").and_then(Value::as_str) == Some("page")
+            && info
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(crate::ua::agent_for)
+                == Some(Agent::Real)
+    })
+}
+
+async fn heal(link: Arc<Link>) -> Result<usize, String> {
+    let pages = teams_pages(&link.state.lock().expect("gateway state").targets);
+    let mut healed = 0;
+    for target in pages {
+        match heal_page(&link, &target).await {
+            Ok(()) => healed += 1,
+            Err(error) => log::warn!("gateway: teams page not cleared: {error}"),
+        }
+    }
+    Ok(healed)
+}
+
+async fn heal_error_page(link: Arc<Link>) {
+    match heal(link).await {
+        Ok(pages) => {
+            log::info!("gateway: page was on the error page, {pages} teams page(s) opened again")
+        }
+        Err(error) => log::warn!("gateway: page on the error page not opened again: {error}"),
+    }
+}
+
+/// A teams page whose title has no "Teams" in it may be the error page of a android
+/// WebView ("Web page not available", net::ERR_FAILED from a broken service worker).
+/// That page lets scripts run, so `ran_in_error_page` never sees it and the app only
+/// found no token, every day again. Teams itself has "Teams" in every title.
+fn maybe_error_page(info: &Value) -> Option<String> {
+    let id = info.get("targetId").and_then(Value::as_str)?;
+    let url = info.get("url").and_then(Value::as_str)?;
+    let title = info
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let teams = info.get("type").and_then(Value::as_str) == Some("page")
+        && crate::ua::agent_for(url) == Some(Agent::Desktop);
+    // the webview error page shows the url as title in the target info, also no "Teams"
+    let foreign_title = !title.contains("Teams");
+    (valid_target_id(id) && teams && foreign_title).then(|| id.to_owned())
+}
+
+/// Teams itself on screen: a teams page whose title has "Teams" in it.
+fn teams_loaded(info: &Value) -> bool {
+    let url = info.get("url").and_then(Value::as_str).unwrap_or_default();
+    let title = info
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    info.get("type").and_then(Value::as_str) == Some("page")
+        && crate::ua::agent_for(url) == Some(Agent::Desktop)
+        && title.contains("Teams")
+        // "Unsupported Browser | Microsoft Teams" has Teams in it to, but is no sign in
+        && !title.starts_with(UNSUPPORTED_TITLE)
+}
+
+/// Teams' unsupported-browser page, by its address or, when a service worker gave that
+/// page for /v2/ itself, by its title. The worker fetches with the real agent of the
+/// phone (the override is only for the page), so after a heal its fresh copy of /v2/
+/// was the unsupported page and every reload showed it again.
+fn unsupported_page(info: &Value) -> bool {
+    let url = info.get("url").and_then(Value::as_str).unwrap_or_default();
+    if is_unsupported(url) {
+        return true;
+    }
+    let title = info
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    info.get("type").and_then(Value::as_str) == Some("page")
+        && crate::ua::agent_for(url) == Some(Agent::Desktop)
+        && title.starts_with(UNSUPPORTED_TITLE)
+}
+
+/// The page itself tells it for sure and in every language: the error page is on
+/// chrome-error://chromewebdata/ while the target still shows the teams url.
+/// Page.getFrameTree is not allowed by the gateway, Runtime.evaluate is.
+async fn check_error_page(link: Arc<Link>, target: String) {
+    let known = link
+        .state
+        .lock()
+        .expect("gateway state")
+        .steered
+        .get(&target)
+        .and_then(|steer| steer.session.clone());
+    let session = match known {
+        Some(session) => session,
+        None => {
+            let attached = link
+                .call(
+                    "Target.attachToTarget",
+                    json!({ "targetId": target, "flatten": true }),
+                )
+                .await;
+            let Some(session) = attached.ok().and_then(|a| {
+                a.pointer("/result/sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            }) else {
+                return;
+            };
+            session
+        }
+    };
+    let answer = match link
+        .call_in(
+            Some(&session),
+            "Runtime.evaluate",
+            json!({ "expression": "location.href", "returnByValue": true }),
+        )
+        .await
+    {
+        Ok(answer) => answer,
+        Err(error) => {
+            log::warn!("gateway: address of {target} not read: {error}");
+            return;
+        }
+    };
+    if !is_error_address(&answer) {
+        return;
+    }
+    if !link
+        .state
+        .lock()
+        .expect("gateway state")
+        .error_heal_due(Instant::now())
+    {
+        return;
+    }
+    log::info!("gateway: teams page is a error page on the phone, opening teams again");
+    heal_error_page(link).await;
+}
+
+/// Loads WORKER_FREE_URL and waits till the page is on it.
+async fn open_worker_free(link: &Link, session: &str) -> Result<(), String> {
+    link.call_in(
+        Some(session),
+        "Page.navigate",
+        json!({ "url": WORKER_FREE_URL }),
+    )
+    .await?;
+    let deadline = Instant::now() + WORKER_FREE_WAIT;
+    while Instant::now() < deadline {
+        tokio::time::sleep(WORKER_FREE_POLL).await;
+        let answer = link
+            .call_in(
+                Some(session),
+                "Runtime.evaluate",
+                json!({ "expression": "location.href", "returnByValue": true }),
+            )
+            .await;
+        let here = answer.ok().and_then(|a| {
+            a.pointer("/result/result/value")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        if here.as_deref() == Some(WORKER_FREE_URL) {
+            return Ok(());
+        }
+    }
+    Err("robots.txt did not load in time".into())
+}
+
+fn is_error_address(answer: &Value) -> bool {
+    answer
+        .pointer("/result/result/value")
+        .and_then(Value::as_str)
+        .is_some_and(|href| href.starts_with("chrome-error:"))
+}
+
+async fn heal_page(link: &Link, target: &str) -> Result<(), String> {
+    let known = link
+        .state
+        .lock()
+        .expect("gateway state")
+        .steered
+        .get(target)
+        .and_then(|steer| steer.session.clone());
+    let session = match known {
+        Some(session) => session,
+        None => link
+            .call(
+                "Target.attachToTarget",
+                json!({ "targetId": target, "flatten": true }),
+            )
+            .await?
+            .pointer("/result/sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or("no session for the teams page")?,
+    };
+    let plan = {
+        let mut state = link.state.lock().expect("gateway state");
+        // the rescue may try again after this
+        state.rescues.remove(target);
+        let plan = state.plan.clone();
+        let steer = state.steered.entry(target.to_owned()).or_default();
+        steer.session = Some(session.clone());
+        if plan.is_some() {
+            steer.agent = Some(Agent::Desktop);
+        }
+        plan
+    };
+    // the workers can only go from a teams document. Teams' own pages are served by the
+    // broken worker (ERR_FAILED, the webview error page has no origin), robots.txt is
+    // outside its scope and loads always. Tried by hand on the phone, so it works
+    link.state.lock().expect("gateway state").heal_until = Some(Instant::now() + HEAL_HOLD);
+    let healed = heal_without_worker(link, &session, target, plan).await;
+    link.state.lock().expect("gateway state").heal_until = None;
+    healed
+}
+
+async fn heal_without_worker(
+    link: &Link,
+    session: &str,
+    target: &str,
+    plan: Option<Arc<Plan>>,
+) -> Result<(), String> {
+    let session = session.to_owned();
+    if let Err(error) = open_worker_free(link, &session).await {
+        log::warn!("gateway: teams page outside the worker not reached: {error}");
+    }
+    match link
+        .call_in(
+            Some(&session),
+            "Runtime.evaluate",
+            json!({ "expression": UNREGISTER_WORKERS, "awaitPromise": true, "returnByValue": true }),
+        )
+        .await
+    {
+        Ok(removed) => {
+            let count = removed
+                .pointer("/result/result/value")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            log::info!("gateway: {count} teams service worker(s) removed, opening teams again");
+        }
+        Err(error) => {
+            log::warn!("gateway: service workers not cleared ({error}), opening teams again")
+        }
+    }
+    if let Some(plan) = plan {
+        set_agent(link, &session, target, &plan, Agent::Desktop).await?;
+    }
+    link.call_in(
+        Some(&session),
+        "Page.navigate",
+        json!({ "url": crate::START_URL }),
+    )
+    .await?;
+    Ok(())
+}
+
 /// The Storage cookie methods as the Network ones a WebView does have. The same cookie
 /// shapes, Storage only adds a optional browserContextId that a WebView does not know.
 fn webview_cookies(command: &mut serde_json::Map<String, Value>) {
@@ -1171,6 +1693,24 @@ fn is_unsupported(url: &str) -> bool {
 /// service worker before it has the desktop agent, a second load does not.
 async fn rescue(link: Arc<Link>, target: String, session: String) {
     log::info!("gateway: teams answered unsupported browser, opening teams again");
+    match link
+        .call_in(
+            Some(&session),
+            "Runtime.evaluate",
+            json!({ "expression": CLEAR_WORKER_CACHE, "awaitPromise": true, "returnByValue": true }),
+        )
+        .await
+    {
+        Ok(answer) => {
+            let gone = answer
+                .pointer("/result/result/value")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_owned();
+            log::info!("gateway: workers/caches removed: {gone}");
+        }
+        Err(error) => log::warn!("gateway: workers and cache not cleared: {error}"),
+    }
     let plan = link.state.lock().expect("gateway state").plan.clone();
     if let Some(plan) = plan
         && let Err(error) = set_agent(&link, &session, &target, &plan, Agent::Desktop).await

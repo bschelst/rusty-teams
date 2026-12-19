@@ -241,6 +241,10 @@ impl BrowserHost {
     /// and brings a window that is already open to the front.
     /// An automatic request opens it once and does not reopen a closed window.
     pub fn request_login_window(&self, force: bool) {
+        // with the gateway the sign-in is on the phone, there is no window here
+        if crate::gateway_browser::request_sign_in(force) {
+            return;
+        }
         let Some(browser) = self.browser() else {
             return;
         };
